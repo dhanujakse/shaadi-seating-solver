@@ -126,34 +126,42 @@ function KonvaGuestCharacter({
 
       {isStanding ? (
         <>
-          {/* Walking legs */}
-          <Rect x={-4} y={4 + legOffset * 0.4} width={2.8} height={8.5} cornerRadius={1.4} fill="#3C4640" />
-          <Rect x={1.2} y={4 - legOffset * 0.4} width={2.8} height={8.5} cornerRadius={1.4} fill="#3C4640" />
+          {/* Walking legs with shoes */}
+          <Rect x={-4} y={4 + legOffset * 0.4} width={2.8} height={8} cornerRadius={1.4} fill="#353E38" />
+          <Ellipse x={-2.6} y={12.4 + legOffset * 0.4} radiusX={1.9} radiusY={0.95} fill="#232925" />
+          <Rect x={1.2} y={4 - legOffset * 0.4} width={2.8} height={8} cornerRadius={1.4} fill="#353E38" />
+          <Ellipse x={2.6} y={12.4 - legOffset * 0.4} radiusX={1.9} radiusY={0.95} fill="#232925" />
+          {/* Neck */}
+          <Rect x={-1.5} y={-6.4} width={3} height={2.5} cornerRadius={1} fill={app.skin} />
           {/* Standing Torso */}
-          <Rect x={-5.8} y={-5} width={11.6} height={10.5} cornerRadius={3.5} fill={app.outfitPrimary} />
+          <Rect x={-5.8} y={-4.8} width={11.6} height={10.2} cornerRadius={3.8} fill={app.outfitPrimary} />
           {app.hasStole && (
-            <Line points={[-3.5, -4.5, -1, 5]} stroke={app.outfitAccent} strokeWidth={2.2} lineCap="round" />
+            <Line points={[-3.5, -4.3, -1, 4.8]} stroke={app.outfitAccent} strokeWidth={2.2} lineCap="round" />
           )}
-          {/* Swinging arms */}
+          {/* Swinging arms with hands */}
           <Line
-            points={[-6, -3, -7.8, 3 - legOffset * 0.5]}
+            points={[-6, -3, -7.8, 2.8 - legOffset * 0.5]}
             stroke={app.outfitPrimary}
             strokeWidth={2.4}
             lineCap="round"
           />
+          <Circle x={-7.8} y={3 - legOffset * 0.5} radius={1.3} fill={app.skin} />
           <Line
-            points={[6, -3, 7.8, 3 + legOffset * 0.5]}
+            points={[6, -3, 7.8, 2.8 + legOffset * 0.5]}
             stroke={app.outfitPrimary}
             strokeWidth={2.4}
             lineCap="round"
           />
+          <Circle x={7.8} y={3 + legOffset * 0.5} radius={1.3} fill={app.skin} />
         </>
       ) : (
         <>
           {/* Seated lap */}
-          <Rect x={-6.5} y={3.5} width={13} height={5.2} cornerRadius={2.6} fill="#3C4640" />
+          <Rect x={-6.5} y={3.5} width={13} height={5.2} cornerRadius={2.6} fill="#353E38" />
+          {/* Neck */}
+          <Rect x={-1.5} y={-6.2} width={3} height={2.5} cornerRadius={1} fill={app.skin} />
           {/* Seated Torso */}
-          <Rect x={-5.6} y={-4.5} width={11.2} height={9.2} cornerRadius={3.5} fill={app.outfitPrimary} />
+          <Rect x={-5.6} y={-4.5} width={11.2} height={9.2} cornerRadius={3.6} fill={app.outfitPrimary} />
           {app.hasStole && (
             <Line points={[-3.2, -4, -0.8, 4.2]} stroke={app.outfitAccent} strokeWidth={2.2} lineCap="round" />
           )}

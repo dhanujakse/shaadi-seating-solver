@@ -76,7 +76,6 @@ export default function HomePage() {
     offset: ['start start', 'end start'],
   });
   const bgParallaxY = useTransform(scrollYProgress, [0, 1], [0, animationsActive ? 64 : 0]);
-  const fgParallaxY = useTransform(scrollYProgress, [0, 1], [0, animationsActive ? -36 : 0]);
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [signInOpen, setSignInOpen] = useState(false);
@@ -85,7 +84,7 @@ export default function HomePage() {
   const [loadingSample, setLoadingSample] = useState(false);
 
   useEffect(() => {
-    api.listWeddings().then(setWeddings).catch(() => {});
+    api.listWeddings().then(setWeddings).catch(() => { });
   }, []);
 
   const handleOpenSample = async () => {
@@ -203,57 +202,56 @@ export default function HomePage() {
           )}
         </header>
 
-        {/* Hero Section — Layered Parallax, Non-Overlapping Perimeter Garlands & Gentle Petals */}
+        {/* Hero Section — Layered Parallax, Garlands on Both Sides & Glowing Lantern near Green Plants */}
         <section
           id="hero"
           ref={heroRef}
-          className="relative isolate flex min-h-[600px] lg:min-h-[680px] items-center overflow-hidden bg-[#EFE7D6]"
+          className="relative isolate flex min-h-[600px] lg:min-h-[690px] items-center overflow-hidden bg-[#EFE7D6]"
         >
           {/* Layer 1: Background Courtyard Architecture (Slow Parallax) */}
           <motion.img
             src="/assets/hero-courtyard.png"
-            alt="Decorated Indian wedding courtyard entrance"
-            style={{ y: bgParallaxY, scale: 1.05 }}
+            alt="Elegant Indian wedding courtyard archway and garden"
+            style={{ y: bgParallaxY, scale: 1.04 }}
             className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
           />
 
-          {/* Readability Scrim on Left, Keeping Archway Crisp on Right */}
+          {/* Readability Scrim on Left, Keeping Archway & Right Garden Crisp */}
           <div
             className="pointer-events-none absolute inset-0"
             style={{
               background:
-                'linear-gradient(94deg, rgba(248,245,237,0.95) 0%, rgba(248,245,237,0.86) 38%, rgba(248,245,237,0.20) 68%, rgba(248,245,237,0.04) 100%)',
+                'linear-gradient(94deg, rgba(248,245,237,0.94) 0%, rgba(248,245,237,0.82) 34%, rgba(248,245,237,0.16) 62%, rgba(248,245,237,0.02) 100%)',
             }}
           />
           <div
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-24"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-20"
             style={{
               background: 'linear-gradient(to top, #F8F5ED 0%, rgba(248,245,237,0) 100%)',
             }}
           />
 
-          {/* Layer 2: Non-Overlapping Left Edge Hanging Garland (2xl+ only, clear of text & archway) */}
+          {/* Layer 2: Hanging Marigold Garlands on Both Sides in Gentle Motion */}
           <motion.img
             src="/assets/marigold-garland.png"
             alt=""
             aria-hidden="true"
-            animate={animationsActive ? { rotate: [-1.4, 1.4, -1.4] } : { rotate: 0 }}
-            transition={{ duration: 6.5, repeat: Infinity, ease: 'easeInOut' }}
+            animate={animationsActive ? { rotate: [-1.5, 1.5, -1.5] } : { rotate: 0 }}
+            transition={{ duration: 6.2, repeat: Infinity, ease: 'easeInOut' }}
             style={{ transformOrigin: 'top center' }}
-            className="pointer-events-none absolute -top-2 left-3 hidden w-14 opacity-90 drop-shadow-md 2xl:block"
+            className="pointer-events-none absolute -top-2 left-2 hidden w-14 opacity-95 drop-shadow-md xl:block 2xl:left-4 2xl:w-16"
+          />
+          <motion.img
+            src="/assets/marigold-garland.png"
+            alt=""
+            aria-hidden="true"
+            animate={animationsActive ? { rotate: [1.4, -1.4, 1.4] } : { rotate: 0 }}
+            transition={{ duration: 6.4, repeat: Infinity, ease: 'easeInOut' }}
+            style={{ transformOrigin: 'top center' }}
+            className="pointer-events-none absolute -top-2 right-12 hidden w-14 opacity-95 drop-shadow-md sm:block lg:right-16 xl:right-20 lg:w-16"
           />
 
-          {/* Layer 3: Subtle Warm Glow over Courtyard Diyas/Lanterns */}
-          {animationsActive && (
-            <motion.div
-              aria-hidden="true"
-              animate={{ opacity: [0.22, 0.42, 0.22], scale: [0.97, 1.05, 0.97] }}
-              transition={{ duration: 3.8, repeat: Infinity, ease: 'easeInOut' }}
-              className="pointer-events-none absolute top-[28%] right-[36%] hidden h-28 w-28 rounded-full bg-[#F5BA5B]/35 blur-2xl lg:block"
-            />
-          )}
-
-          {/* Layer 4: Subtle Floating Marigold Petals */}
+          {/* Layer 3: Subtle Floating Marigold Petals */}
           {animationsActive && (
             <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
               {PETALS.map((petal, idx) => (
@@ -267,25 +265,15 @@ export default function HomePage() {
                     animationDelay: petal.delay,
                     animationDuration: petal.duration,
                   }}
-                  className={`animate-petal absolute -top-10 h-auto object-contain opacity-0 ${
-                    idx > 1 ? 'hidden sm:block' : ''
-                  }`}
+                  className={`animate-petal absolute -top-10 h-auto object-contain opacity-0 ${idx > 1 ? 'hidden sm:block' : ''
+                    }`}
                 />
               ))}
             </div>
           )}
 
-          {/* Layer 5: Gentle Bottom-Left Floral Accent at Different Parallax Speed (far outside text & right archway) */}
-          <motion.img
-            src="/assets/floral-cluster.png"
-            alt=""
-            aria-hidden="true"
-            style={{ y: fgParallaxY }}
-            className="pointer-events-none absolute -bottom-4 left-0 hidden w-36 object-contain opacity-90 drop-shadow-md 2xl:block"
-          />
-
           {/* Hero Copy with Staggered Motion Entrance */}
-          <div className="relative z-10 mx-auto w-full max-w-7xl px-4 py-16 sm:px-6 lg:px-8 2xl:pl-20">
+          <div className="relative z-10 mx-auto w-full max-w-7xl px-4 py-16 sm:px-6 lg:px-8 xl:pl-20 2xl:pl-36">
             <motion.div
               initial={animationsActive ? { opacity: 0, y: 18 } : false}
               animate={{ opacity: 1, y: 0 }}

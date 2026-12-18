@@ -25,108 +25,117 @@ export default function GuestCharacterSvg({
       aria-label={`${guest.name} (${pose})`}
     >
       <g transform={`translate(24, 24) scale(${app.isChildScale}) translate(-24, -24)`}>
-        {/* Subtle ground shadow */}
+        {/* Ground shadow */}
         <ellipse
           cx="24"
-          cy={pose === 'standing' ? 43 : 40}
-          rx={pose === 'standing' ? 9 : 11}
+          cy={pose === 'standing' ? 43.2 : 40.5}
+          rx={pose === 'standing' ? 8.5 : 11.5}
           ry="2.6"
           fill="#10291F"
-          opacity="0.14"
+          opacity="0.16"
         />
 
         {pose === 'standing' ? (
           <>
-            {/* Standing legs */}
-            <rect x="19" y="31" width="3.8" height="11" rx="1.9" fill="#3C4640" />
-            <rect x="25.2" y="31" width="3.8" height="11" rx="1.9" fill="#3C4640" />
-            {/* Torso / Tunic */}
+            {/* Legs with shoes */}
+            <rect x="19" y="30.5" width="3.8" height="10.5" rx="1.9" fill="#353E38" />
+            <ellipse cx="20.9" cy="41.4" rx="2.6" ry="1.3" fill="#232925" />
+            <rect x="25.2" y="30.5" width="3.8" height="10.5" rx="1.9" fill="#353E38" />
+            <ellipse cx="27.1" cy="41.4" rx="2.6" ry="1.3" fill="#232925" />
+            {/* Neck */}
+            <rect x="22.1" y="15.4" width="3.8" height="3.2" rx="1.5" fill={app.skin} />
+            {/* Tailored festive torso */}
             <path
-              d="M15.5 22C15.5 18.8 18.4 17 24 17C29.6 17 32.5 18.8 32.5 22L31.5 33H16.5L15.5 22Z"
+              d="M15.2 22C15.2 18.6 18.4 17 24 17C29.6 17 32.8 18.6 32.8 22L31.6 32.8H16.4L15.2 22Z"
               fill={app.outfitPrimary}
             />
+            {/* Collar / neckline */}
+            <path d="M21 17.2L24 20.4L27 17.2" stroke={app.outfitAccent} strokeWidth="1.5" strokeLinecap="round" />
             {app.hasStole && (
               <path
-                d="M18.5 17.8L22.2 31.5H19.4L16.5 20.2Z"
+                d="M18.2 17.8L22.5 31.8H19.4L16.3 20.4Z"
                 fill={app.outfitAccent}
-                opacity="0.92"
+                opacity="0.94"
               />
             )}
-            {/* Arms at sides */}
+            {/* Arms */}
             <path
-              d="M15.6 20.5L13 28.5"
+              d="M15.6 20.2L12.8 28.4"
               stroke={app.outfitPrimary}
-              strokeWidth="3.2"
+              strokeWidth="3.3"
               strokeLinecap="round"
             />
             <path
-              d="M32.4 20.5L35 28.5"
+              d="M32.4 20.2L35.2 28.4"
               stroke={app.outfitPrimary}
-              strokeWidth="3.2"
+              strokeWidth="3.3"
               strokeLinecap="round"
             />
-            <circle cx="13" cy="29" r="1.7" fill={app.skin} />
-            <circle cx="35" cy="29" r="1.7" fill={app.skin} />
+            <circle cx="12.8" cy="29" r="1.8" fill={app.skin} />
+            <circle cx="35.2" cy="29" r="1.8" fill={app.skin} />
           </>
         ) : (
           <>
-            {/* Seated lap / crossed-or-bent posture */}
-            <rect x="16" y="30" width="16" height="6.5" rx="3.2" fill="#3C4640" />
-            {/* Seated torso (tucked slightly lower) */}
+            {/* Seated lap & knees */}
+            <rect x="15.5" y="29.5" width="17" height="6.8" rx="3.4" fill="#353E38" />
+            <ellipse cx="18.2" cy="37.2" rx="2.3" ry="1.2" fill="#232925" />
+            <ellipse cx="29.8" cy="37.2" rx="2.3" ry="1.2" fill="#232925" />
+            {/* Neck */}
+            <rect x="22.1" y="15.2" width="3.8" height="3.2" rx="1.5" fill={app.skin} />
+            {/* Seated Torso */}
             <path
-              d="M16 21C16 18.2 18.8 16.8 24 16.8C29.2 16.8 32 18.2 32 21L31.2 31.2H16.8L16 21Z"
+              d="M15.8 21C15.8 18 18.8 16.6 24 16.6C29.2 16.6 32.2 18 32.2 21L31.2 31H16.8L15.8 21Z"
               fill={app.outfitPrimary}
             />
+            <path d="M21 16.8L24 20L27 16.8" stroke={app.outfitAccent} strokeWidth="1.5" strokeLinecap="round" />
             {app.hasStole && (
               <path
-                d="M19 17.5L22.5 30H19.8L17.2 19.8Z"
+                d="M18.8 17.4L22.6 29.8H19.8L17.1 19.6Z"
                 fill={app.outfitAccent}
-                opacity="0.92"
+                opacity="0.94"
               />
             )}
-            {/* Hands resting forward */}
-            <circle cx="18.2" cy="30.5" r="1.8" fill={app.skin} />
-            <circle cx="29.8" cy="30.5" r="1.8" fill={app.skin} />
+            <circle cx="18.2" cy="30.2" r="1.8" fill={app.skin} />
+            <circle cx="29.8" cy="30.2" r="1.8" fill={app.skin} />
           </>
         )}
 
-        {/* Hair Back (for wavy / bun) */}
-        {app.hairStyle === 'bun' && (
-          <circle cx="24" cy="7.2" r="3.4" fill={app.hairColor} />
-        )}
+        {/* Hair Back */}
+        {app.hairStyle === 'bun' && <circle cx="24" cy="7.1" r="3.5" fill={app.hairColor} />}
         {app.hairStyle === 'wavy' && (
           <path
-            d="M16.8 13C16.8 8.5 19.8 6 24 6C28.2 6 31.2 8.5 31.2 13V17.5H16.8V13Z"
+            d="M16.8 13C16.8 8.3 19.8 5.8 24 5.8C28.2 5.8 31.2 8.3 31.2 13V17.4H16.8V13Z"
             fill={app.hairColor}
           />
         )}
 
-        {/* Head */}
-        <circle cx="24" cy="12" r="5.6" fill={app.skin} />
+        {/* Ears & Head */}
+        <circle cx="18.2" cy="12.2" r="1.3" fill={app.skin} />
+        <circle cx="29.8" cy="12.2" r="1.3" fill={app.skin} />
+        <circle cx="24" cy="11.8" r="5.6" fill={app.skin} />
 
         {/* Hair Top */}
-        {app.hairStyle === 'short' && (
+        {app.hairStyle === 'parted' ? (
           <path
-            d="M18.3 11.4C18.5 7.9 21 6.1 24 6.1C27 6.1 29.5 7.9 29.7 11.4C28.1 9.6 25.9 9.2 24 9.2C22.1 9.2 19.9 9.6 18.3 11.4Z"
+            d="M18.2 11.6C18.4 7.6 21 5.8 24 5.8C27 5.8 29.6 7.6 29.8 11.6C27.8 9 25.5 8.6 23.4 9.3C21.5 9.9 19.8 10 18.2 11.6Z"
             fill={app.hairColor}
           />
-        )}
-        {app.hairStyle === 'parted' && (
+        ) : (
           <path
-            d="M18.2 11.8C18.4 7.8 21 6 24 6C27 6 29.6 7.8 29.8 11.8C27.8 9.2 25.5 8.8 23.4 9.5C21.5 10.1 19.8 10.2 18.2 11.8Z"
-            fill={app.hairColor}
-          />
-        )}
-        {(app.hairStyle === 'bun' || app.hairStyle === 'wavy') && (
-          <path
-            d="M18.4 11.2C18.7 8 21.1 6.2 24 6.2C26.9 6.2 29.3 8 29.6 11.2C27.7 9.4 25.8 9 24 9C22.2 9 20.3 9.4 18.4 11.2Z"
+            d="M18.3 11.2C18.6 7.8 21 6 24 6C27 6 29.4 7.8 29.7 11.2C27.9 9.3 25.9 9 24 9C22.1 9 20.1 9.3 18.3 11.2Z"
             fill={app.hairColor}
           />
         )}
 
-        {/* Friendly minimal eyes */}
-        <circle cx="22.1" cy="12.2" r="0.7" fill="#1E2421" />
-        <circle cx="25.9" cy="12.2" r="0.7" fill="#1E2421" />
+        {/* Eyes & gentle warm smile */}
+        <circle cx="22.1" cy="11.9" r="0.7" fill="#1E2421" />
+        <circle cx="25.9" cy="11.9" r="0.7" fill="#1E2421" />
+        <path
+          d="M22.4 14.1C23.2 14.8 24.8 14.8 25.6 14.1"
+          stroke="#9E624D"
+          strokeWidth="0.9"
+          strokeLinecap="round"
+        />
       </g>
     </svg>
   );
