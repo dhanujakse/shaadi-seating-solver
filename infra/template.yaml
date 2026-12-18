@@ -1,0 +1,151 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: VivahSthan (Shaadi Seating Solver) — Serverless API, DynamoDB, Step Functions & S3
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: prod
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 25
+    MemorySize: 1024
+    Environment:
+      Variables:
+        STORAGE_BACKEND: dynamodb
+        DYNAMODB_TABLE: !Ref VivahSthanTable
+        REPORT_BUCKET: !Ref VivahSthanReportsBucket
+
+Resources:
+  VivahSthanTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub VivahSthanData-${EnvironmentName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+
+  VivahSthanReportsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub vivahsthan-reports-${AWS::AccountId}-${EnvironmentName}
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ['*']
+            AllowedMethods: [GET, PUT]
+            AllowedOrigins: ['*']
+
+  VivahSthanApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: app.main.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref VivahSthanTable
+        - S3CrudPolicy:
+            BucketName: !Ref VivahSthanReportsBucket
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt OptimizationStateMachine.Name
+      Events:
+        ApiProxy:
+          Type: HttpApi
+          Properties:
+            Path: /{proxy+}
+            Method: ANY
+
+  ValidateGuestsFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: app.step_functions_handlers.validate_guests_handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref VivahSthanTable
+
+  ValidateVenueFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: app.step_functions_handlers.validate_venue_handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref VivahSthanTable
+
+  SolveAndVerifyFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: app.step_functions_handlers.solve_and_verify_handler
+      MemorySize: 2048
+      Timeout: 30
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref VivahSthanTable
+
+  StepFunctionsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: states.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeOptimizationLambdas
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !GetAtt ValidateGuestsFn.Arn
+                  - !GetAtt ValidateVenueFn.Arn
+                  - !GetAtt SolveAndVerifyFn.Arn
+
+  OptimizationStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      RoleArn: !GetAtt StepFunctionsRole.Arn
+      DefinitionString: !Sub |
+        {
+          "StartAt": "ValidateGuests",
+          "States": {
+            "ValidateGuests": {
+              "Type": "Task",
+              "Resource": "${ValidateGuestsFn.Arn}",
+              "Next": "ValidateVenue"
+            },
+            "ValidateVenue": {
+              "Type": "Task",
+              "Resource": "${ValidateVenueFn.Arn}",
+              "Next": "SolveAndVerify"
+            },
+            "SolveAndVerify": {
+              "Type": "Task",
+              "Resource": "${SolveAndVerifyFn.Arn}",
+              "End": true
+            }
+          }
+        }
+
+Outputs:
+  ApiEndpoint:
+    Description: HTTP API endpoint URL
+    Value: !Sub https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  TableName:
+    Value: !Ref VivahSthanTable
+  StateMachineArn:
+    Value: !Ref OptimizationStateMachine

@@ -1,0 +1,22 @@
+# Dependencies & virtual environments
+node_modules/
+backend/.venv/
+.venv/
+venv/
+
+# Build & cache outputs
+frontend/dist/
+dist/
+build/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.tsbuildinfo
+
+# Local runtime state & secrets
+backend/data/
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
