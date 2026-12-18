@@ -1,0 +1,8 @@
+# Everything needed to run and test on your own computer.
+-r requirements.txt
+-r ../infra/solver-layer/requirements.txt
+uvicorn>=0.32.0
+boto3>=1.35.0
+pytest>=8.3.0
+httpx>=0.27.0
+moto[dynamodb]>=5.0.0

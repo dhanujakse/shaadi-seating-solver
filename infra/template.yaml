@@ -1,151 +1,201 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: VivahSthan (Shaadi Seating Solver) — Serverless API, DynamoDB, Step Functions & S3
+Description: VivahSthan (Shaadi Seating Solver) - API, database, seating planner and archive
 
 Parameters:
-  EnvironmentName:
+  WebsiteUrl:
     Type: String
-    Default: prod
+    Description: Address of the website, for example https://main.abc123.amplifyapp.com (no slash at the end). Only this site may call the API from a browser.
+    AllowedPattern: ^https?://[^/\s]+$
+  DemoEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Lets anyone create a sample wedding without an account. Each one adds about 500 rows to the database.
 
 Globals:
   Function:
     Runtime: python3.12
+    CodeUri: ../backend/
     Timeout: 25
     MemorySize: 1024
+    LoggingConfig:
+      LogGroup: !Ref Logs
     Environment:
       Variables:
         STORAGE_BACKEND: dynamodb
-        DYNAMODB_TABLE: !Ref VivahSthanTable
-        REPORT_BUCKET: !Ref VivahSthanReportsBucket
+        DYNAMODB_TABLE: !Ref Table
 
 Resources:
-  VivahSthanTable:
+  # ── Storage ────────────────────────────────────────────────────────────────
+  Table:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
-      TableName: !Sub VivahSthanData-${EnvironmentName}
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
-        - AttributeName: pk
-          AttributeType: S
-        - AttributeName: sk
-          AttributeType: S
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+        - { AttributeName: g1, AttributeType: S }
+        - { AttributeName: g2, AttributeType: S }
       KeySchema:
-        - AttributeName: pk
-          KeyType: HASH
-        - AttributeName: sk
-          KeyType: RANGE
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: gsi1
+          KeySchema:
+            - { AttributeName: g1, KeyType: HASH }
+            - { AttributeName: g2, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
 
-  VivahSthanReportsBucket:
+  Archive:  # a spreadsheet copy of every published plan
     Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
-      BucketName: !Sub vivahsthan-reports-${AWS::AccountId}-${EnvironmentName}
-      CorsConfiguration:
-        CorsRules:
-          - AllowedHeaders: ['*']
-            AllowedMethods: [GET, PUT]
-            AllowedOrigins: ['*']
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      LifecycleConfiguration:
+        Rules:
+          - { Id: OneYear, Status: Enabled, ExpirationInDays: 365 }
 
-  VivahSthanApiFunction:
+  Secret:  # signs logins and invitation links; changing it makes every link stop working
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      GenerateSecretString: { PasswordLength: 64, ExcludePunctuation: true }
+
+  Logs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties: { RetentionInDays: 30 }
+
+  # ── API ────────────────────────────────────────────────────────────────────
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefaultRouteSettings: { ThrottlingBurstLimit: 100, ThrottlingRateLimit: 50 }
+
+  ApiFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../backend/
       Handler: app.main.handler
+      Environment:
+        Variables:
+          ALLOWED_ORIGINS: !Ref WebsiteUrl
+          DEMO_ENABLED: !Ref DemoEnabled
+          APP_SECRET_ARN: !Ref Secret
+          REPORT_BUCKET: !Ref Archive
+          OPTIMIZATION_STATE_MACHINE_ARN: !Ref Planner
       Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref VivahSthanTable
-        - S3CrudPolicy:
-            BucketName: !Ref VivahSthanReportsBucket
-        - StepFunctionsExecutionPolicy:
-            StateMachineName: !GetAtt OptimizationStateMachine.Name
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:ConditionCheckItem, dynamodb:BatchWriteItem]
+              Resource: [!GetAtt Table.Arn, !Sub '${Table.Arn}/index/gsi1']
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub '${Archive.Arn}/plans/*'
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Ref Secret
+            - Effect: Allow
+              Action: states:StartExecution
+              Resource: !Ref Planner
       Events:
-        ApiProxy:
+        Everything:
           Type: HttpApi
-          Properties:
-            Path: /{proxy+}
-            Method: ANY
+          Properties: { ApiId: !Ref Api, Path: '/{proxy+}', Method: ANY }
 
-  ValidateGuestsFn:
+  # ── Seating planner: check, solve, finish ──────────────────────────────────
+  SolverLayer:  # OR-Tools, kept out of the API so that the API starts quickly
+    Type: AWS::Serverless::LayerVersion
+    Metadata: { BuildMethod: python3.12 }
+    Properties:
+      ContentUri: solver-layer/
+      CompatibleRuntimes: [python3.12]
+      RetentionPolicy: Delete
+
+  StepFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../backend/
-      Handler: app.step_functions_handlers.validate_guests_handler
-      Policies:
-        - DynamoDBReadPolicy:
-            TableName: !Ref VivahSthanTable
+      Handler: app.workflow.step_handler
+      Policies: &planner_access
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:ConditionCheckItem, dynamodb:BatchWriteItem]
+              Resource: !GetAtt Table.Arn
 
-  ValidateVenueFn:
+  SolveFunction:
     Type: AWS::Serverless::Function
     Properties:
-      CodeUri: ../backend/
-      Handler: app.step_functions_handlers.validate_venue_handler
-      Policies:
-        - DynamoDBReadPolicy:
-            TableName: !Ref VivahSthanTable
+      Handler: app.workflow.step_handler
+      Layers: [!Ref SolverLayer]
+      MemorySize: 3008
+      Timeout: 90
+      Environment:
+        Variables: { SOLVER_WORKERS: '4' }
+      Policies: *planner_access
 
-  SolveAndVerifyFn:
-    Type: AWS::Serverless::Function
+  Planner:
+    Type: AWS::Serverless::StateMachine
     Properties:
-      CodeUri: ../backend/
-      Handler: app.step_functions_handlers.solve_and_verify_handler
-      MemorySize: 2048
-      Timeout: 30
+      Type: STANDARD
       Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref VivahSthanTable
-
-  StepFunctionsRole:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: states.amazonaws.com
-            Action: sts:AssumeRole
-      Policies:
-        - PolicyName: InvokeOptimizationLambdas
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action: lambda:InvokeFunction
-                Resource:
-                  - !GetAtt ValidateGuestsFn.Arn
-                  - !GetAtt ValidateVenueFn.Arn
-                  - !GetAtt SolveAndVerifyFn.Arn
-
-  OptimizationStateMachine:
-    Type: AWS::StepFunctions::StateMachine
-    Properties:
-      RoleArn: !GetAtt StepFunctionsRole.Arn
-      DefinitionString: !Sub |
-        {
-          "StartAt": "ValidateGuests",
-          "States": {
-            "ValidateGuests": {
-              "Type": "Task",
-              "Resource": "${ValidateGuestsFn.Arn}",
-              "Next": "ValidateVenue"
-            },
-            "ValidateVenue": {
-              "Type": "Task",
-              "Resource": "${ValidateVenueFn.Arn}",
-              "Next": "SolveAndVerify"
-            },
-            "SolveAndVerify": {
-              "Type": "Task",
-              "Resource": "${SolveAndVerifyFn.Arn}",
-              "End": true
-            }
-          }
-        }
+        - LambdaInvokePolicy: { FunctionName: !Ref StepFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref SolveFunction }
+      Definition:
+        StartAt: Check
+        TimeoutSeconds: 170
+        States:
+          Check:
+            Type: Task
+            Resource: !GetAtt StepFunction.Arn
+            Parameters: { step: check, jobId.$: $.jobId }
+            Retry: &retry
+              - ErrorEquals: [Lambda.ServiceException, Lambda.AWSLambdaException, Lambda.SdkClientException, Lambda.TooManyRequestsException]
+                IntervalSeconds: 1
+                MaxAttempts: 3
+                BackoffRate: 2
+            Catch: &give_up
+              - { ErrorEquals: [States.ALL], ResultPath: $.error, Next: Explain }
+            Next: CanBeSolved
+          CanBeSolved:
+            Type: Choice
+            Choices:
+              - { Variable: $.ready, BooleanEquals: true, Next: Solve }
+            Default: Done
+          Solve:
+            Type: Task
+            Resource: !GetAtt SolveFunction.Arn
+            Parameters: { step: solve, jobId.$: $.jobId }
+            Retry: *retry
+            Catch: *give_up
+            Next: Finish
+          Finish:
+            Type: Task
+            Resource: !GetAtt StepFunction.Arn
+            Parameters: { step: finish, jobId.$: $.jobId }
+            Retry: *retry
+            Catch: *give_up
+            Next: Done
+          Explain:  # tells the organizer, in plain words, why there is no plan
+            Type: Task
+            Resource: !GetAtt StepFunction.Arn
+            Parameters: { step: fail, jobId.$: $.jobId, error.$: $.error }
+            Retry: *retry
+            Next: Done
+          Done:
+            Type: Succeed
 
 Outputs:
-  ApiEndpoint:
-    Description: HTTP API endpoint URL
-    Value: !Sub https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  ApiUrl:
+    Description: Set this as VITE_API_URL in the Amplify console
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.amazonaws.com
   TableName:
-    Value: !Ref VivahSthanTable
-  StateMachineArn:
-    Value: !Ref OptimizationStateMachine
+    Value: !Ref Table
+  ArchiveBucket:
+    Value: !Ref Archive

@@ -1,397 +1,213 @@
+"""Ready-made rooms. Every style grows until there are enough chairs for the guest count."""
 from __future__ import annotations
 
 import math
-import uuid
-from typing import List, Optional
+import secrets
+from typing import List, Tuple
 
-from .models import ComfortZoneType, LayoutObject, SeatNode, TemplateType
+from .models import Layout, LayoutObject, SeatNode
+from .solver.rules import capacity_of, seat_position, tables_of
+
+Room = Tuple[List[LayoutObject], float, float]  # objects, width, height
+EDGE = 60.0
 
 
 def _uid(prefix: str) -> str:
-    return f"{prefix}_{uuid.uuid4().hex[:8]}"
+    return f"{prefix}_{secrets.token_hex(4)}"
 
 
-def make_round_table(
-    label: str,
-    x: float,
-    y: float,
-    seat_count: int = 8,
-    radius: float = 42,
-    accessible_indices: Optional[List[int]] = None,
-    comfort_type: ComfortZoneType = "indoor",
-    zone_id: Optional[str] = None,
-) -> LayoutObject:
-    obj_id = _uid("tbl")
-    accessible_set = set(accessible_indices or [])
-    seats: List[SeatNode] = []
-    seat_orbit = radius + 16
-    cx = radius + 24
-    cy = radius + 24
-    for i in range(seat_count):
-        angle = (2 * math.pi * i) / max(1, seat_count) - math.pi / 2
-        seats.append(
-            SeatNode(
-                seatId=f"{obj_id}_s{i + 1}",
-                label=f"{label}-S{i + 1}",
-                relX=round(cx + seat_orbit * math.cos(angle), 1),
-                relY=round(cy + seat_orbit * math.sin(angle), 1),
-                isAccessible=(i in accessible_set),
-            )
-        )
-    size = round((radius + 24) * 2, 1)
+def _object(kind: str, label: str, x: float, y: float, w: float, h: float, comfort: str = "indoor", points: List[Tuple[float, float]] = []) -> LayoutObject:
+    oid = _uid(kind[:4])
     return LayoutObject(
-        objectId=obj_id,
-        type="round_table",
-        label=label,
-        x=x,
-        y=y,
-        width=size,
-        height=size,
-        rotation=0,
-        zoneId=zone_id,
-        comfortType=comfort_type,
-        capacity=seat_count,
-        seats=seats,
-        metadata={"tableRadius": radius},
+        objectId=oid, type=kind, label=label, x=round(x, 1), y=round(y, 1), width=round(w, 1), height=round(h, 1),  # type: ignore[arg-type]
+        comfortType=comfort, capacity=len(points),  # type: ignore[arg-type]
+        seats=[SeatNode(seatId=f"{oid}_s{i}", label=f"{label} · {i}", relX=round(px, 1), relY=round(py, 1)) for i, (px, py) in enumerate(points, 1)],
     )
 
 
-def make_rect_table(
-    label: str,
-    x: float,
-    y: float,
-    seats_per_side: int = 4,
-    both_sides: bool = True,
-    comfort_type: ComfortZoneType = "indoor",
-    accessible_first: bool = False,
-    zone_id: Optional[str] = None,
-) -> LayoutObject:
-    obj_id = _uid("rect")
-    width = max(120.0, seats_per_side * 34.0 + 24.0)
-    height = 96.0 if both_sides else 70.0
-    seats: List[SeatNode] = []
-    idx = 1
-    spacing = (width - 28.0) / max(1, seats_per_side)
-    for i in range(seats_per_side):
-        sx = 14.0 + spacing * (i + 0.5)
-        seats.append(
-            SeatNode(
-                seatId=f"{obj_id}_s{idx}",
-                label=f"{label}-S{idx}",
-                relX=round(sx, 1),
-                relY=14.0,
-                isAccessible=(accessible_first and idx == 1),
-            )
-        )
-        idx += 1
-        if both_sides:
-            seats.append(
-                SeatNode(
-                    seatId=f"{obj_id}_s{idx}",
-                    label=f"{label}-S{idx}",
-                    relX=round(sx, 1),
-                    relY=round(height - 14.0, 1),
-                    isAccessible=False,
-                )
-            )
-            idx += 1
-    return LayoutObject(
-        objectId=obj_id,
-        type="rect_table",
-        label=label,
-        x=x,
-        y=y,
-        width=width,
-        height=height,
-        rotation=0,
-        zoneId=zone_id,
-        comfortType=comfort_type,
-        capacity=len(seats),
-        seats=seats,
-        metadata={"bothSides": both_sides},
-    )
+def round_table(label: str, x: float, y: float, seats: int, comfort: str) -> LayoutObject:
+    orbit = max(56.0, seats * 25 / (2 * math.pi))  # 25 units between neighbouring chairs
+    size = (orbit + 12) * 2
+    pts = [(size / 2 + orbit * math.cos(a), size / 2 + orbit * math.sin(a)) for a in (2 * math.pi * i / seats - math.pi / 2 for i in range(seats))]
+    return _object("round_table", label, x, y, size, size, comfort, pts)
 
 
-def make_chair_row(
-    label: str,
-    x: float,
-    y: float,
-    seat_count: int = 6,
-    comfort_type: ComfortZoneType = "indoor",
-    accessible_edges: bool = False,
-    rotation: float = 0,
-    zone_id: Optional[str] = None,
-) -> LayoutObject:
-    obj_id = _uid("row")
-    width = max(80.0, seat_count * 34.0 + 16.0)
-    height = 42.0
-    seats: List[SeatNode] = []
-    for i in range(seat_count):
-        is_acc = accessible_edges and (i == 0 or i == seat_count - 1)
-        seats.append(
-            SeatNode(
-                seatId=f"{obj_id}_s{i + 1}",
-                label=f"{label}-{i + 1}",
-                relX=round(25.0 + i * 34.0, 1),
-                relY=21.0,
-                isAccessible=is_acc,
-            )
-        )
-    return LayoutObject(
-        objectId=obj_id,
-        type="chair",
-        label=label,
-        x=x,
-        y=y,
-        width=width,
-        height=height,
-        rotation=rotation,
-        zoneId=zone_id,
-        comfortType=comfort_type,
-        capacity=seat_count,
-        seats=seats,
-        metadata={"rowMode": True},
-    )
+def long_table(label: str, x: float, y: float, seats: int, comfort: str) -> LayoutObject:
+    side = math.ceil(seats / 2)
+    w = side * 34 + 24
+    pts = [(29 + 34 * (i // 2), 14.0 if i % 2 == 0 else 82.0) for i in range(seats)]
+    return _object("rect_table", label, x, y, w, 96, comfort, pts)
 
 
-def make_lounge_sofa(
-    label: str,
-    x: float,
-    y: float,
-    seat_count: int = 3,
-    rotation: float = 0,
-    comfort_type: ComfortZoneType = "covered",
-    accessible_first: bool = False,
-) -> LayoutObject:
-    obj_id = _uid("sofa")
-    width = max(96.0, seat_count * 38.0 + 18.0)
-    height = 56.0
-    seats = [
-        SeatNode(
-            seatId=f"{obj_id}_s{i + 1}",
-            label=f"{label}-S{i + 1}",
-            relX=round(28.0 + i * 38.0, 1),
-            relY=28.0,
-            isAccessible=(accessible_first and i == 0),
-        )
-        for i in range(seat_count)
+def chair_row(label: str, x: float, y: float, seats: int, comfort: str) -> LayoutObject:
+    return _object("chair", label, x, y, seats * 34 + 16, 42, comfort, [(25 + 34 * i, 21) for i in range(seats)])
+
+
+def sofa(label: str, x: float, y: float, seats: int, comfort: str) -> LayoutObject:
+    return _object("sofa", label, x, y, seats * 38 + 18, 56, comfort, [(28 + 38 * i, 28) for i in range(seats)])
+
+
+def _comfort(venue: str, fraction: float) -> str:
+    """Indoor halls are warm everywhere. Mixed venues are covered on the left and open on the right."""
+    if venue == "outdoor":
+        return "outdoor_exposed"
+    return "indoor" if venue == "indoor" or fraction < 0.6 else "outdoor_exposed"
+
+
+def _grid(count: int, cell_w: float, cell_h: float, make, venue: str, top: float = 170.0) -> Tuple[List[LayoutObject], float, float]:
+    """Lays tables out in rows with walking space, in a shape that suits a wide screen."""
+    cols = max(2, math.ceil(math.sqrt(count * 1.5 * cell_h / cell_w)))
+    rows = math.ceil(count / cols)
+    width = max(900.0, cols * cell_w + 2 * EDGE)
+    left = (width - cols * cell_w) / 2
+    items = [make(i, left + (i % cols) * cell_w, top + (i // cols) * cell_h, _comfort(venue, (i % cols) / max(1, cols - 1))) for i in range(count)]
+    return items, width, top + rows * cell_h + 110
+
+
+def _finish(tables: List[LayoutObject], width: float, height: float, stage: str = "Stage", extras: List[LayoutObject] = []) -> Room:
+    room = [
+        _object("stage", stage, width / 2 - 170, 30, 340, 84),
+        _object("entrance", "Main entrance", width / 2 - 80, height - 60, 160, 44, "protected_route"),
+        *extras, *tables,
     ]
-    return LayoutObject(
-        objectId=obj_id,
-        type="sofa",
-        label=label,
-        x=x,
-        y=y,
-        width=width,
-        height=height,
-        rotation=rotation,
-        comfortType=comfort_type,
-        capacity=seat_count,
-        seats=seats,
-    )
+    people = sum(len(t.seats) for t in tables)
+    mark_accessible(Layout(layoutId="", eventId="", weddingId="", updatedAt="", canvasWidth=width, canvasHeight=height, objects=room), max(2, math.ceil(people * 0.05)))
+    return room, round(width), round(height)
 
 
-def make_fixture(
-    obj_type: str,
-    label: str,
-    x: float,
-    y: float,
-    width: float,
-    height: float,
-    comfort_type: ComfortZoneType = "indoor",
-    rotation: float = 0,
-) -> LayoutObject:
-    return LayoutObject(
-        objectId=_uid(obj_type[:4]),
-        type=obj_type,  # type: ignore[arg-type]
-        label=label,
-        x=x,
-        y=y,
-        width=width,
-        height=height,
-        rotation=rotation,
-        comfortType=comfort_type,
-        capacity=0,
-        seats=[],
-    )
+def mark_accessible(layout: Layout, wanted: int) -> None:
+    """Makes sure at least `wanted` chairs are wheelchair-friendly, starting beside the entrance, two per table."""
+    tables = tables_of(layout)
+    missing = wanted - sum(s.isAccessible for t in tables for s in t.seats)
+    doors = [(o.x + o.width / 2, o.y + o.height / 2) for o in layout.objects if o.type == "entrance"] or [(layout.canvasWidth / 2, layout.canvasHeight)]
+
+    def distance(t: LayoutObject, s: SeatNode) -> float:
+        x, y = seat_position(t, s)
+        return min(math.hypot(x - dx, y - dy) for dx, dy in doors)
+
+    tables.sort(key=lambda t: min(distance(t, s) for s in t.seats))
+    per_table = 2
+    while missing > 0 and any(not s.isAccessible for t in tables for s in t.seats):
+        for t in tables:
+            here = sum(s.isAccessible for s in t.seats)
+            for s in sorted(t.seats, key=lambda s: distance(t, s)):
+                if missing > 0 and here < per_table and not s.isAccessible:
+                    s.isAccessible, here, missing = True, here + 1, missing - 1
+        per_table += 2
 
 
-def generate_template_objects(
-    template: TemplateType, guest_count_hint: Optional[int] = None
-) -> List[LayoutObject]:
-    """Generate editable venue objects for any of the 7 core seating templates."""
-    target = max(16, min(guest_count_hint or 48, 240))
-    objs: List[LayoutObject] = [
-        make_fixture("entrance", "Main Entrance & Accessible Ramp", 420, 616, 160, 44, "protected_route"),
-        make_fixture("exit", "Side Exit", 916, 290, 64, 90, "protected_route"),
-    ]
+def build_room(template: str, guests: int, seats_per_table: int = 10, venue: str = "indoor") -> Room:
+    guests = max(1, guests)
+    if template in ("round_table", "mixed"):
+        n = math.ceil(guests / seats_per_table)
+        cell = round_table("x", 0, 0, seats_per_table, "indoor").width + 34
 
-    if template == "two_block":
-        objs.append(make_fixture("stage", "Ceremony / Focal Area", 310, 32, 380, 92, "covered"))
-        objs.append(make_fixture("aisle", "Central Processional Aisle", 470, 134, 60, 466, "protected_route"))
-        seats_per_row = 6
-        rows = max(3, min(7, math.ceil(target / (seats_per_row * 2))))
-        for r in range(rows):
-            ry = 160 + r * 62
-            objs.append(
-                make_chair_row(
-                    f"Side A Row {r + 1}",
-                    210,
-                    ry,
-                    seats_per_row,
-                    comfort_type="indoor",
-                    accessible_edges=(r >= rows - 2),
-                )
-            )
-            objs.append(
-                make_chair_row(
-                    f"Side B Row {r + 1}",
-                    565,
-                    ry,
-                    seats_per_row,
-                    comfort_type="indoor",
-                    accessible_edges=(r >= rows - 2),
-                )
-            )
-        return objs
+        def make(i: int, x: float, y: float, comfort: str) -> LayoutObject:
+            if template == "mixed" and i % 3 == 2:
+                size = min(seats_per_table, 2 * int((cell - 30 - 24) // 34))
+                return long_table(f"Table {i + 1}", x, y + (cell - 34 - 96) / 2, size, comfort)
+            return round_table(f"Table {i + 1}", x, y, seats_per_table, comfort)
 
-    if template == "round_table":
-        objs.append(make_fixture("stage", "Focal Stage", 335, 30, 330, 80, "indoor"))
-        objs.append(make_fixture("buffet", "Dining & Buffet Counter", 48, 175, 70, 260, "indoor"))
-        table_cap = 8
-        count = max(4, min(12, math.ceil(target / table_cap)))
-        cols = 3
-        for idx in range(count):
-            col = idx % cols
-            row = idx // cols
-            tx = 185 + col * 240
-            ty = 155 + row * 155
-            objs.append(
-                make_round_table(
-                    f"Table {idx + 1}",
-                    tx,
-                    ty,
-                    seat_count=table_cap,
-                    radius=40,
-                    accessible_indices=[0, 4] if idx < 3 or row == (count - 1) // cols else [],
-                    comfort_type="indoor" if col < 2 else "covered",
-                )
-            )
-        return objs
+        while True:
+            items, w, h = _grid(n, cell, cell, make, venue)
+            if sum(len(t.seats) for t in items) >= guests:
+                return _finish(items, w, h)
+            n += 1
 
     if template == "long_table":
-        objs.append(make_fixture("stage", "Head Stage / Podium", 330, 34, 340, 74, "indoor"))
-        objs.append(make_fixture("buffet", "Serving & Refreshments", 865, 160, 76, 300, "indoor"))
-        rows = max(3, min(5, math.ceil(target / 16)))
+        cell = math.ceil(seats_per_table / 2) * 34 + 24 + 44
+        n = math.ceil(guests / seats_per_table)
+        return _finish(*_grid(n, cell, 140, lambda i, x, y, c: long_table(f"Table {i + 1}", x, y, seats_per_table, c), venue))
+
+    if template == "two_block":
+        per_side = 6 if guests <= 100 else 8 if guests <= 240 else 12
+        rows = math.ceil(guests / (per_side * 2))
+        block = per_side * 34 + 16
+        width = max(900.0, 2 * block + 80 + 2 * EDGE)
+        top, mid = 165.0, width / 2
+        items = []
         for r in range(rows):
-            ry = 148 + r * 112
-            objs.append(
-                make_rect_table(
-                    f"Banquet Wing A-{r + 1}",
-                    160,
-                    ry,
-                    seats_per_side=4,
-                    both_sides=True,
-                    comfort_type="indoor",
-                    accessible_first=(r == rows - 1),
-                )
-            )
-            objs.append(
-                make_rect_table(
-                    f"Banquet Wing B-{r + 1}",
-                    520,
-                    ry,
-                    seats_per_side=4,
-                    both_sides=True,
-                    comfort_type="indoor",
-                    accessible_first=(r == rows - 1),
-                )
-            )
-        return objs
+            y = top + r * 56
+            items.append(chair_row(f"Left row {r + 1}", mid - 40 - block, y, per_side, _comfort(venue, 0)))
+            items.append(chair_row(f"Right row {r + 1}", mid + 40, y, per_side, _comfort(venue, 1)))
+        height = top + rows * 56 + 110
+        return _finish(items, width, height, "Mandap / Stage", [_object("aisle", "Aisle", mid - 28, 130, 56, rows * 56 + 30, "protected_route")])
 
     if template == "u_shape":
-        objs.append(make_fixture("stage", "Central Focal / Performance Area", 360, 210, 280, 140, "covered"))
-        objs.append(make_rect_table("Top Wing", 325, 56, seats_per_side=5, both_sides=True, accessible_first=True))
-        objs.append(make_rect_table("Left Wing 1", 110, 180, seats_per_side=4, both_sides=True))
-        objs.append(make_rect_table("Left Wing 2", 110, 360, seats_per_side=4, both_sides=True, accessible_first=True))
-        objs.append(make_rect_table("Right Wing 1", 670, 180, seats_per_side=4, both_sides=True))
-        objs.append(make_rect_table("Right Wing 2", 670, 360, seats_per_side=4, both_sides=True, accessible_first=True))
-        return objs
+        sides = max(1, math.ceil(guests / (3 * seats_per_table)))
+        length = math.ceil(seats_per_table / 2) * 34 + 24 + 30
+        arms = math.ceil(sides / 1)
+        width = max(900.0, 3 * length + 2 * EDGE + 60)
+        x0, top = (width - 3 * length) / 2, 190.0
+        items: List[LayoutObject] = []
+        for i in range(arms):
+            y = top + i * 130
+            items.append(long_table(f"Left wing {i + 1}", x0, y, seats_per_table, _comfort(venue, 0)))
+            items.append(long_table(f"Right wing {i + 1}", x0 + 2 * length, y, seats_per_table, _comfort(venue, 1)))
+        for i in range(sides):  # the base of the U closes the far end
+            items.append(long_table(f"Centre {i + 1}", x0 + length, top + arms * 130 + i * 130, seats_per_table, _comfort(venue, 0.5)))
+        return _finish(items, width, top + (arms + sides) * 130 + 110)
 
     if template == "semi_circular":
-        objs.append(make_fixture("stage", "Central Focal Stage", 400, 56, 200, 88, "indoor"))
-        # Generate curved seats across 3 semi-circular arc rows using chair clusters
-        ring_specs = [
-            ("Arc Row 1", 160, 7, True),
-            ("Arc Row 2", 240, 10, False),
-            ("Arc Row 3", 320, 13, True),
-        ]
-        cx, cy = 500.0, 120.0
-        for row_name, radius, cnt, acc in ring_specs:
-            obj_id = _uid("arc")
-            seats: List[SeatNode] = []
-            xs: List[float] = []
-            ys: List[float] = []
-            pts = []
-            for i in range(cnt):
-                theta = math.pi * (0.15 + 0.70 * (i / max(1, cnt - 1)))
-                px = cx + radius * math.cos(theta)
-                py = cy + radius * math.sin(theta)
-                pts.append((px, py))
-                xs.append(px)
-                ys.append(py)
-            min_x = min(xs) - 22
-            min_y = min(ys) - 22
-            max_x = max(xs) + 22
-            max_y = max(ys) + 22
-            for i, (px, py) in enumerate(pts):
-                seats.append(
-                    SeatNode(
-                        seatId=f"{obj_id}_s{i + 1}",
-                        label=f"{row_name}-{i + 1}",
-                        relX=round(px - min_x, 1),
-                        relY=round(py - min_y, 1),
-                        isAccessible=(acc and (i == 0 or i == cnt - 1)),
-                    )
-                )
-            objs.append(
-                LayoutObject(
-                    objectId=obj_id,
-                    type="chair",
-                    label=row_name,
-                    x=round(min_x, 1),
-                    y=round(min_y, 1),
-                    width=round(max_x - min_x, 1),
-                    height=round(max_y - min_y, 1),
-                    rotation=0,
-                    comfortType="indoor",
-                    capacity=cnt,
-                    seats=seats,
-                    metadata={"arcMode": True},
-                )
-            )
-        return objs
+        items, radius, total, row = [], 170.0, 0, 1
+        arcs: List[Tuple[float, int]] = []
+        while total < guests:
+            k = max(5, int(radius * math.pi * 0.8 // 34))
+            arcs.append((radius, k))
+            total, radius = total + k, radius + 58
+        width = max(900.0, 2 * (radius - 20) + 2 * EDGE)
+        cx, cy = width / 2, 130.0
+        for radius_, k in arcs:
+            # Split each arc into blocks of up to 10 chairs so families can be kept within a block
+            blocks = math.ceil(k / 10)
+            angles = [math.pi * (0.9 - 0.8 * i / (k - 1)) for i in range(k)]
+            for b in range(blocks):
+                part = angles[b * k // blocks:(b + 1) * k // blocks]
+                pts = [(cx + radius_ * math.cos(a), cy + radius_ * math.sin(a)) for a in part]
+                x0, y0 = min(p[0] for p in pts) - 20, min(p[1] for p in pts) - 20
+                w, h = max(p[0] for p in pts) + 20 - x0, max(p[1] for p in pts) + 20 - y0
+                items.append(_object("chair", f"Row {row}{chr(65 + b)}", x0, y0, w, h, _comfort(venue, x0 / width), [(px - x0, py - y0) for px, py in pts]))
+            row += 1
+        return _finish(items, width, cy + arcs[-1][0] + 130)
 
-    if template == "lounge":
-        objs.append(make_fixture("stage", "Acoustic / Welcome Stage", 355, 36, 290, 76, "covered"))
-        objs.append(make_fixture("comfort_zone", "Heated Canopy Courtyard", 90, 130, 820, 440, "heated"))
-        cluster_positions = [(140, 170), (540, 170), (140, 360), (540, 360)]
-        for idx, (cx, cy) in enumerate(cluster_positions, 1):
-            objs.append(make_lounge_sofa(f"Lounge Sofa {idx}", cx, cy, seat_count=4, comfort_type="heated", accessible_first=True))
-            objs.append(make_lounge_sofa(f"Loveseat {idx}", cx + 185, cy + 52, seat_count=3, comfort_type="heated"))
-            objs.append(make_fixture("rect_table", f"Coffee Table {idx}", cx + 45, cy + 78, 92, 42, "heated"))
-        return objs
+    # lounge: a four-seat sofa facing two three-seat sofas around a low table
+    n = math.ceil(guests / 10)
+    extras: List[LayoutObject] = []
 
-    # Mixed / custom seating
-    objs.append(make_fixture("stage", "Ceremony & Celebration Stage", 330, 30, 340, 84, "covered"))
-    objs.append(make_fixture("comfort_zone", "Covered Pavilion Zone", 80, 135, 530, 430, "covered"))
-    objs.append(make_fixture("comfort_zone", "Outdoor Lawn Lounge", 635, 135, 305, 430, "outdoor_exposed"))
-    objs.append(make_chair_row("VIP Front Row A", 125, 162, 6, comfort_type="covered", accessible_edges=True))
-    objs.append(make_chair_row("VIP Front Row B", 365, 162, 6, comfort_type="covered", accessible_edges=True))
-    objs.append(make_round_table("Family Table 1", 125, 255, seat_count=8, accessible_indices=[0, 4], comfort_type="covered"))
-    objs.append(make_round_table("Family Table 2", 365, 255, seat_count=8, accessible_indices=[0], comfort_type="covered"))
-    objs.append(make_round_table("Relatives Table 3", 245, 415, seat_count=8, accessible_indices=[0, 4], comfort_type="covered"))
-    objs.append(make_lounge_sofa("Lawn Sofa A", 675, 185, seat_count=4, comfort_type="outdoor_exposed"))
-    objs.append(make_lounge_sofa("Lawn Sofa B", 675, 315, seat_count=4, comfort_type="outdoor_exposed"))
-    objs.append(make_fixture("buffet", "Chaat & Dinner Counter", 42, 230, 56, 260, "covered"))
-    return objs
+    def cluster(i: int, x: float, y: float, comfort: str) -> List[LayoutObject]:
+        warm = "heated" if comfort == "outdoor_exposed" else comfort
+        extras.append(_object("square_table", "", x + 95, y + 72, 80, 40, warm))
+        return [sofa(f"Lounge {i + 1}A", x + 50, y, 4, warm), sofa(f"Lounge {i + 1}B", x, y + 128, 3, warm), sofa(f"Lounge {i + 1}C", x + 145, y + 128, 3, warm)]
+
+    nested, w, h = _grid(n, 320, 230, cluster, venue)  # type: ignore[arg-type]
+    return _finish([s for group in nested for s in group], w, h, "Stage", extras)  # type: ignore[attr-defined]
+
+
+def add_what_is_missing(layout: Layout, guests: int, accessible: int, seats_per_table: int = 10, venue: str = "indoor") -> Layout:
+    """The "Fix it for me" button: adds round tables below the room and marks enough accessible chairs."""
+    tables = tables_of(layout)
+    if not tables:
+        objs, w, h = build_room("round_table", math.ceil(guests * 1.05), seats_per_table, venue)
+        layout = layout.model_copy(update={"objects": objs, "canvasWidth": w, "canvasHeight": h, "templateUsed": "round_table"})
+    short = guests - sum(capacity_of(t) for t in tables_of(layout))
+    if short > 0:
+        size = round_table("x", 0, 0, seats_per_table, "indoor").width + 34
+        cols = max(1, int((layout.canvasWidth - 2 * EDGE) // size))
+        n = math.ceil(short / seats_per_table)
+        extra_h = math.ceil(n / cols) * size
+        bottom = max([o.y + o.height for o in tables_of(layout)], default=150) + 24
+        comfort = tables_of(layout)[0].comfortType if tables_of(layout) else _comfort(venue, 0)
+        names = {o.label for o in layout.objects}
+        new: List[LayoutObject] = []
+        number = len(tables_of(layout))
+        for i in range(n):
+            number += 1
+            while f"Table {number}" in names:
+                number += 1
+            new.append(round_table(f"Table {number}", EDGE + (i % cols) * size, bottom + (i // cols) * size, seats_per_table, comfort))
+        # Doors and other fittings near the bottom wall move down to make space
+        moved = [o.model_copy(update={"y": o.y + extra_h}) if not o.seats and o.type in ("entrance", "exit") and o.y + o.height > bottom else o for o in layout.objects]
+        layout = layout.model_copy(update={"objects": moved + new, "canvasHeight": max(layout.canvasHeight + extra_h, bottom + extra_h + 90)})
+    layout = layout.model_copy(deep=True)
+    mark_accessible(layout, accessible)
+    return layout
