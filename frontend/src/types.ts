@@ -139,3 +139,40 @@ export interface GuestDetails { guestId: string; category?: string; isCloseFamil
 interface Listed { guestId: string; name: string; familyGroupName: string | null; ageCategory: Age | null; replied: boolean }
 /** Two entries in the guest list that may be one person. */
 export interface TwicePair { keep: Listed; drop: Listed; sure: boolean }
+
+export type AssistantLanguage = 'auto' | 'en' | 'ta' | 'hi' | 'te' | 'kn' | 'ml' | 'mr' | 'bn' | 'gu' | 'pa';
+export interface AssistantPendingAction {
+  actionId: string;
+  kind:
+    | 'create_wedding'
+    | 'create_sample_wedding'
+    | 'create_event'
+    | 'create_venue'
+    | 'add_guest'
+    | 'update_attendance'
+    | 'update_guest_details'
+    | 'seating_plan'
+    | 'delete_guest';
+  risk: 'medium' | 'high';
+  title: string;
+  summary: string;
+  impact: string[];
+  warnings: string[];
+  status: 'pending' | 'approved' | 'cancelled' | 'expired';
+}
+export interface AssistantMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  language: string;
+  toolTrace: string[];
+  pendingAction?: AssistantPendingAction | null;
+  createdAt: string;
+}
+export interface AssistantStatus {
+  configured: boolean;
+  provider: 'openai' | 'ollama';
+  model: string;
+  voiceConfigured?: boolean;
+  languages: { code: AssistantLanguage; label: string }[];
+}

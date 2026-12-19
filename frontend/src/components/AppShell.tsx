@@ -4,6 +4,7 @@ import { Armchair, CalendarDays, Car, Home, LogOut, MailOpen, Settings, Users } 
 import { api, getSession, setSession } from '../api';
 import { niceDate, useLoad } from '../lib';
 import type { EventRow, Overview } from '../types';
+import { AssistantConcierge } from './AssistantDrawer';
 import { Button, Loading, Notice } from './kit';
 
 interface Workspace { overview: Overview; isCouple: boolean; reload: () => Promise<void> }
@@ -111,6 +112,12 @@ export default function AppShell() {
         {!data && !error && <Loading />}
         {data && <Suspense fallback={<Loading />}><Outlet context={{ overview: data, isCouple, reload } satisfies Workspace} /></Suspense>}
       </main>
+
+      <AssistantConcierge
+        weddingId={weddingId}
+        eventId={current?.event.eventId}
+        onMutated={reload}
+      />
     </div>
   );
 }

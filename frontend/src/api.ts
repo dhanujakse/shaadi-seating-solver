@@ -2,7 +2,7 @@
 import type {
   Answer, AuthUser, SignInWays, EventItem, FamilyReply, Guest, Job, Overview, ParkingAnalysis, ParkingConfig, Party, PlanResult, PlanSheet, PlanStatus, Priorities,
   PublicEvent, PublicWedding, Receipt, Room, RoomObject, RoomVersion, Session, TemplateType, Venue, Wedding, Conflict, VehicleMode, RuleResult, WhyHere,
-  CheckedList, GuestDetails, SeatRule, TwicePair,
+  CheckedList, GuestDetails, SeatRule, TwicePair, AssistantLanguage, AssistantMessage, AssistantPendingAction, AssistantStatus,
 } from './types';
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? '';
@@ -186,6 +186,41 @@ export const api = {
   parking: (id: string) => call<ParkingConfig>('GET', `${e(id)}/parking`),
   saveParking: (id: string, data: ParkingConfig) => call<ParkingConfig>('PUT', `${e(id)}/parking`, data),
   parkingAnalysis: (id: string) => call<ParkingAnalysis>('GET', `${e(id)}/parking/analysis`),
+
+  // Multilingual AI Assistant (supports both wedding-scoped and /app workspace-level chat)
+  assistantStatus: () => call<AssistantStatus>('GET', '/api/assistant/status'),
+  assistantHistory: (id?: string) =>
+    call<{ messages: AssistantMessage[]; context: Record<string, unknown> }>(
+      'GET',
+      id ? `${w(id)}/assistant/history` : '/api/assistant/history',
+    ),
+  clearAssistantHistory: (id?: string) =>
+    call<{ cleared: boolean }>(
+      'DELETE',
+      id ? `${w(id)}/assistant/history` : '/api/assistant/history',
+    ),
+  assistantChat: (id: string | undefined, body: { message: string; preferredLanguage: AssistantLanguage; eventId?: string }) =>
+    call<{ message: AssistantMessage; provider: string; model: string }>(
+      'POST',
+      id ? `${w(id)}/assistant/chat` : '/api/assistant/chat',
+      body,
+    ),
+  confirmAssistantAction: (id: string | undefined, actionId: string, approve: boolean) =>
+    call<{ status: string; summary: string; jobId?: string; createdWeddingId?: string; action: AssistantPendingAction }>(
+      'POST',
+      id ? `${w(id)}/assistant/actions/${actionId}/confirm` : `/api/assistant/actions/${actionId}/confirm`,
+      { approve },
+    ),
+  assistantJob: (jobId: string) => call<Job>('GET', `/api/jobs/${jobId}`),
+  transcribeVoice: (audio: Blob, languageHint?: 'en' | 'hi' | 'ta') =>
+    call<{ text: string; language: string }>(
+      'POST',
+      `/api/assistant/transcribe${languageHint ? `?language=${languageHint}` : ''}`,
+      audio,
+    ),
+  async speakVoice(text: string): Promise<Blob> {
+    return (await send('POST', '/api/assistant/speak', { text })).blob();
+  },
 
   // Public pages: only the secret link is sent, never a session
   openInvite: (token: string) => open<{ wedding: PublicWedding; events: PublicEvent[] }>('GET', `/api/invite/${encodeURIComponent(token)}`),

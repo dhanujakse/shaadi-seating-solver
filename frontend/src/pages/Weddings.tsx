@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ChevronRight, Plus } from 'lucide-react';
 import { api, getSession } from '../api';
 import { Logo, SignOut } from '../components/AppShell';
+import { AssistantConcierge } from '../components/AssistantDrawer';
 import { Button, Choice, Empty, Input, Loading, Modal, Notice, PageTitle } from '../components/kit';
 import { SOURCES, SOURCE_HINT, niceDays, useAction, useLoad } from '../lib';
 import type { GuestSource } from '../types';
@@ -62,6 +63,7 @@ export default function Weddings() {
           <Button type="submit" size="lg" className="w-full" busy={busy === 'create'}>Add wedding</Button>
         </form>
       </Modal>
+      <AssistantConcierge onMutated={reload} />
     </div>
   );
 }

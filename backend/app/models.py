@@ -755,3 +755,54 @@ class User(BaseModel):
     stamp: str  # changes with the password, which signs out old sessions
     failedLogins: int = 0
     lockedUntil: int = 0
+
+
+# ── Multilingual AI Assistant ─────────────────────────────────────────────────
+AssistantLanguage = Literal[
+    "auto", "en", "ta", "hi", "te", "kn", "ml", "mr", "bn", "gu", "pa"
+]
+
+
+class AssistantChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    preferredLanguage: AssistantLanguage = "auto"
+    eventId: Optional[str] = None
+
+
+class AssistantActionConfirmRequest(BaseModel):
+    approve: bool = True
+
+
+class AssistantPendingAction(BaseModel):
+    actionId: str
+    kind: Literal[
+        "create_wedding",
+        "create_sample_wedding",
+        "create_event",
+        "create_venue",
+        "add_guest",
+        "update_attendance",
+        "update_guest_details",
+        "seating_plan",
+        "delete_guest",
+    ]
+    risk: Literal["medium", "high"]
+    title: str
+    summary: str
+    impact: List[str] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
+    payload: Dict[str, Any] = Field(default_factory=dict)
+    status: Literal["pending", "approved", "cancelled", "expired"] = "pending"
+    createdAt: str
+    expiresAt: int
+
+
+class AssistantMessage(BaseModel):
+    id: str
+    role: Literal["user", "assistant"]
+    content: str
+    language: str = "auto"
+    toolTrace: List[str] = Field(default_factory=list)
+    pendingAction: Optional[AssistantPendingAction] = None
+    createdAt: str
+
