@@ -199,7 +199,10 @@ export const api = {
       'DELETE',
       id ? `${w(id)}/assistant/history` : '/api/assistant/history',
     ),
-  assistantChat: (id: string | undefined, body: { message: string; preferredLanguage: AssistantLanguage; eventId?: string }) =>
+  assistantChat: (
+    id: string | undefined,
+    body: { message: string; preferredLanguage: AssistantLanguage; eventId?: string; currentPath?: string },
+  ) =>
     call<{ message: AssistantMessage; provider: string; model: string }>(
       'POST',
       id ? `${w(id)}/assistant/chat` : '/api/assistant/chat',

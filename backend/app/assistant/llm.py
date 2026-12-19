@@ -54,15 +54,20 @@ def active_config() -> Dict[str, Any]:
     explicit = os.getenv("LLM_PROVIDER", "").strip().lower()
     has_openai = bool(_valid_key(os.getenv("OPENAI_API_KEY", "")))
     has_ollama_url = bool(os.getenv("OLLAMA_BASE_URL", "").strip())
-    if explicit in ("openai", "ollama"):
+    if explicit in ("builtin", "openai", "ollama"):
         provider = explicit
-    elif has_openai:
-        provider = "openai"
     elif has_ollama_url:
         provider = "ollama"
     else:
-        provider = "openai"
+        provider = "builtin"
 
+    if provider == "builtin":
+        return {
+            "provider": "builtin",
+            "model": "vivahsthan-rules",
+            "baseUrl": "local",
+            "configured": True,
+        }
     if provider == "ollama":
         base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
         model = os.getenv("OLLAMA_MODEL") or os.getenv("LLM_MODEL") or "qwen2.5:3b"

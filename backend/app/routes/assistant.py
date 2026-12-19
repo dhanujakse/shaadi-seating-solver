@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Request, Response
 
 from ..access import current_user, found, our_wedding, stop
-from ..assistant import llm, memory, tools, voice
+from ..assistant import engine, llm, memory, tools, voice
 from ..models import (
     AssistantActionConfirmRequest,
     AssistantChatRequest,
@@ -116,6 +116,7 @@ def workspace_assistant_chat(
     user: User = Depends(current_user),
 ) -> Dict[str, Any]:
     state = memory.load_state(tools.WORKSPACE_SCOPE, user.username)
+    context: Dict[str, Any] = dict(state.get("context") or {})
     llm_messages: List[Dict[str, Any]] = [
         {"role": "system", "content": _workspace_system_prompt(user, body.preferredLanguage)}
     ]
@@ -123,56 +124,62 @@ def workspace_assistant_chat(
         llm_messages.append({"role": prev["role"], "content": prev["content"]})
     llm_messages.append({"role": "user", "content": body.message.strip()})
 
-    schemas = tools.workspace_tool_schemas(user.role)
+    cfg = llm.active_config()
     tool_trace: List[str] = []
     pending_action: Optional[AssistantPendingAction] = None
-    last_provider = llm.active_config()["provider"]
-    last_model = llm.active_config()["model"]
+    last_provider = cfg["provider"]
+    last_model = cfg["model"]
     reply_text = ""
 
-    for _ in range(MAX_TOOL_HOPS):
-        res = llm.chat_completion(llm_messages, schemas)
-        last_provider = res.provider
-        last_model = res.model
-        if not res.tool_calls:
-            reply_text = res.content
-            break
-        llm_messages.append(
-            {
-                "role": "assistant",
-                "content": res.content or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)},
-                    }
-                    for tc in res.tool_calls
-                ],
-            }
+    if cfg["provider"] == "builtin":
+        reply_text, tool_trace, pending_action = engine.answer_workspace(
+            body.message.strip(), user, context, body.preferredLanguage, body.currentPath
         )
-        for tc in res.tool_calls:
-            tool_trace.append(tc.name)
-            try:
-                result, proposed = tools.execute_workspace_tool(tc.name, tc.arguments, user)
-            except Exception as exc:
-                result = {"error": getattr(exc, "detail", {}).get("message", str(exc)) if hasattr(exc, "detail") else str(exc)}
-                proposed = None
-            if proposed is not None:
-                pending_action = proposed
+    else:
+        schemas = tools.workspace_tool_schemas(user.role)
+        for _ in range(MAX_TOOL_HOPS):
+            res = llm.chat_completion(llm_messages, schemas)
+            last_provider = res.provider
+            last_model = res.model
+            if not res.tool_calls:
+                reply_text = res.content
+                break
             llm_messages.append(
                 {
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "name": tc.name,
-                    "content": json.dumps(result, ensure_ascii=False),
+                    "role": "assistant",
+                    "content": res.content or "",
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)},
+                        }
+                        for tc in res.tool_calls
+                    ],
                 }
             )
-    else:
-        final = llm.chat_completion(llm_messages, None)
-        reply_text = final.content
-        last_provider = final.provider
-        last_model = final.model
+            for tc in res.tool_calls:
+                tool_trace.append(tc.name)
+                try:
+                    result, proposed = tools.execute_workspace_tool(tc.name, tc.arguments, user)
+                except Exception as exc:
+                    result = {"error": getattr(exc, "detail", {}).get("message", str(exc)) if hasattr(exc, "detail") else str(exc)}
+                    proposed = None
+                if proposed is not None:
+                    pending_action = proposed
+                llm_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "name": tc.name,
+                        "content": json.dumps(result, ensure_ascii=False),
+                    }
+                )
+        else:
+            final = llm.chat_completion(llm_messages, None)
+            reply_text = final.content
+            last_provider = final.provider
+            last_model = final.model
 
     if not reply_text:
         reply_text = "I checked your workspace. You can ask to create a new wedding or open a sample wedding!"
@@ -185,8 +192,8 @@ def workspace_assistant_chat(
         tool_trace=list(dict.fromkeys(tool_trace)),
         pending_action=pending_action,
     )
-    memory.save_state(tools.WORKSPACE_SCOPE, user.username, [*state["messages"], user_msg, assistant_msg], {})
-    return {"message": assistant_msg, "provider": last_provider, "model": last_model, "context": {}}
+    memory.save_state(tools.WORKSPACE_SCOPE, user.username, [*state["messages"], user_msg, assistant_msg], context)
+    return {"message": assistant_msg, "provider": last_provider, "model": last_model, "context": context}
 
 
 @router.post("/assistant/actions/{action_ref}/confirm")
@@ -213,7 +220,7 @@ def assistant_status(_: User = Depends(current_user)) -> Dict[str, Any]:
         "configured": cfg["configured"],
         "provider": cfg["provider"],
         "model": cfg["model"],
-        "voiceConfigured": cfg["configured"],
+        "voiceConfigured": cfg["provider"] == "openai" and cfg["configured"],
         "languages": [
             {"code": code, "label": label}
             for code, label in llm.SUPPORTED_LANGUAGES.items()
@@ -284,63 +291,69 @@ def assistant_chat(
         llm_messages.append({"role": prev["role"], "content": prev["content"]})
     llm_messages.append({"role": "user", "content": body.message.strip()})
 
-    schemas = tools.tool_schemas(user.role)
+    cfg = llm.active_config()
     tool_trace: List[str] = []
     pending_action: Optional[AssistantPendingAction] = None
-    last_provider = llm.active_config()["provider"]
-    last_model = llm.active_config()["model"]
+    last_provider = cfg["provider"]
+    last_model = cfg["model"]
     reply_text = ""
 
-    for _ in range(MAX_TOOL_HOPS):
-        res = llm.chat_completion(llm_messages, schemas)
-        last_provider = res.provider
-        last_model = res.model
-        if not res.tool_calls:
-            reply_text = res.content
-            break
-
-        # Append assistant message with tool_calls for the next hop
-        llm_messages.append(
-            {
-                "role": "assistant",
-                "content": res.content or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.name,
-                            "arguments": json.dumps(tc.arguments),
-                        },
-                    }
-                    for tc in res.tool_calls
-                ],
-            }
+    if cfg["provider"] == "builtin":
+        reply_text, tool_trace, pending_action = engine.answer_wedding(
+            body.message.strip(), wedding, user, context, body.preferredLanguage, body.currentPath
         )
+    else:
+        schemas = tools.tool_schemas(user.role)
+        for _ in range(MAX_TOOL_HOPS):
+            res = llm.chat_completion(llm_messages, schemas)
+            last_provider = res.provider
+            last_model = res.model
+            if not res.tool_calls:
+                reply_text = res.content
+                break
 
-        for tc in res.tool_calls:
-            tool_trace.append(tc.name)
-            try:
-                result, proposed = tools.execute_tool(tc.name, tc.arguments, wedding, user, context)
-            except Exception as exc:
-                log.warning("assistant tool %s failed: %s", tc.name, exc)
-                result = {"error": getattr(exc, "detail", {}).get("message", str(exc)) if hasattr(exc, "detail") else str(exc)}
-                proposed = None
-            if proposed is not None:
-                pending_action = proposed
+            # Append assistant message with tool_calls for the next hop
             llm_messages.append(
                 {
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "name": tc.name,
-                    "content": json.dumps(result, ensure_ascii=False),
+                    "role": "assistant",
+                    "content": res.content or "",
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.name,
+                                "arguments": json.dumps(tc.arguments),
+                            },
+                        }
+                        for tc in res.tool_calls
+                    ],
                 }
             )
-    else:
-        final = llm.chat_completion(llm_messages, None)
-        reply_text = final.content
-        last_provider = final.provider
-        last_model = final.model
+
+            for tc in res.tool_calls:
+                tool_trace.append(tc.name)
+                try:
+                    result, proposed = tools.execute_tool(tc.name, tc.arguments, wedding, user, context)
+                except Exception as exc:
+                    log.warning("assistant tool %s failed: %s", tc.name, exc)
+                    result = {"error": getattr(exc, "detail", {}).get("message", str(exc)) if hasattr(exc, "detail") else str(exc)}
+                    proposed = None
+                if proposed is not None:
+                    pending_action = proposed
+                llm_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "name": tc.name,
+                        "content": json.dumps(result, ensure_ascii=False),
+                    }
+                )
+        else:
+            final = llm.chat_completion(llm_messages, None)
+            reply_text = final.content
+            last_provider = final.provider
+            last_model = final.model
 
     if not reply_text:
         reply_text = "I retrieved the latest wedding details, please review the preview or ask a follow-up question."

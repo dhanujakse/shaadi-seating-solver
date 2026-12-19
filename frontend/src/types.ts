@@ -171,7 +171,7 @@ export interface AssistantMessage {
 }
 export interface AssistantStatus {
   configured: boolean;
-  provider: 'openai' | 'ollama';
+  provider: 'builtin' | 'openai' | 'ollama';
   model: string;
   voiceConfigured?: boolean;
   languages: { code: AssistantLanguage; label: string }[];

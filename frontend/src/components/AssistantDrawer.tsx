@@ -23,18 +23,63 @@ import {
 } from '../utils/voiceService';
 import { Badge, Button, Notice } from './kit';
 
+function FormattedChatText({ text }: { text: string }) {
+  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`)/g);
+  return (
+    <>
+      {parts.map((part, idx) => {
+        if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+          return (
+            <strong key={idx} className="font-semibold">
+              {part.slice(2, -2)}
+            </strong>
+          );
+        }
+        if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+          return (
+            <em key={idx} className="italic">
+              {part.slice(1, -1)}
+            </em>
+          );
+        }
+        if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+          return (
+            <code
+              key={idx}
+              className="rounded bg-[#F2ECE0] px-1.5 py-0.5 font-mono text-[12px] text-[#193B2D]"
+            >
+              {part.slice(1, -1)}
+            </code>
+          );
+        }
+        return <React.Fragment key={idx}>{part.replace(/\*/g, '')}</React.Fragment>;
+      })}
+    </>
+  );
+}
+
 const WEDDING_STARTERS: { label: string; text: string }[] = [
+  { label: 'Walkthrough & next step', text: 'Give me a walkthrough and what I should do next.' },
+  { label: 'Explain this screen', text: 'How do I use this page?' },
+  { label: 'Plan & seating status', text: 'What is the seating plan status right now?' },
   { label: 'Reception count', text: 'How many guests have confirmed for the reception?' },
   { label: 'Tamil · Reception', text: 'என்னோட reception-க்கு எத்தனை பேர் confirm பண்ணிருக்காங்க?' },
-  { label: 'Hindi · Family', text: 'मेरी रिसेप्शन में दुल्हन की तरफ से कितने मेहमान कन्फर्म हैं?' },
-  { label: 'Seating rule', text: 'Keep elderly guests near the entrance and generate seating.' },
-  { label: 'Create event / guest', text: 'Create a Sangeet event on 2026-12-27 or add a new guest.' },
 ];
 
 const WORKSPACE_STARTERS: { label: string; text: string }[] = [
+  { label: 'App walkthrough', text: 'Give me a walkthrough of how VivahSthan works.' },
   { label: 'Create my wedding', text: 'Create a wedding for Arjun & Meera starting 2026-12-27.' },
   { label: 'Explore sample data', text: 'Create a sample wedding with 400 guests so I can explore seating.' },
   { label: 'Check my weddings', text: 'What weddings do I have right now?' },
+];
+
+const QUICK_GUIDE_CHIPS: { label: string; text: string }[] = [
+  { label: 'Walkthrough', text: 'Give me a walkthrough of this wedding.' },
+  { label: 'This screen', text: 'How do I use this page?' },
+  { label: 'Seating rules', text: 'Explain how the seating planner and rules work.' },
+  { label: 'QR & Guests', text: 'How do QR invitations and Excel uploads work?' },
+  { label: 'Parking', text: 'How does parking work?' },
+  { label: 'Plan status', text: 'What is the seating plan status?' },
 ];
 
 /** Full standing wedding-concierge robot character with a waving hand. */
@@ -312,6 +357,7 @@ export default function AssistantDrawer({
         message: text,
         preferredLanguage: 'auto',
         eventId,
+        currentPath: window.location.pathname,
       });
       setMessages((prev) => [...prev, res.message]);
       if (autoSpeak) {
@@ -411,7 +457,7 @@ export default function AssistantDrawer({
       return;
     }
 
-    setError('Voice recording requires microphone access or an active OpenAI API key.');
+    setError('Microphone voice input works in Chrome/Edge Web Speech or when backend voice is configured.');
   };
 
   const finishVoiceCapture = () => {
@@ -605,7 +651,7 @@ export default function AssistantDrawer({
                         : 'border border-[#E4DEC9] bg-white text-[#10291F]'
                     }`}
                   >
-                    {msg.content}
+                    <FormattedChatText text={msg.content} />
                   </div>
 
                   {!isUser && (
@@ -699,7 +745,7 @@ export default function AssistantDrawer({
           <div ref={endRef} />
         </div>
 
-        {/* Voice Recording / Transcription Bar + Composer */}
+        {/* Quick Walkthrough & Topic Chips + Composer */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -707,6 +753,19 @@ export default function AssistantDrawer({
           }}
           className="border-t border-[#DFD9C9] bg-white p-4 space-y-2.5"
         >
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            {(weddingId ? QUICK_GUIDE_CHIPS : WORKSPACE_STARTERS.slice(0, 3)).map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                disabled={sending || transcribing}
+                onClick={() => void sendMessage(chip.text)}
+                className="shrink-0 rounded-full border border-[#DFD9C9] bg-[#F8F5ED] px-2.5 py-1 text-[11px] font-medium text-[#193B2D] hover:border-[#193B2D] hover:bg-[#E9F0E6] disabled:opacity-50 cursor-pointer"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
           {recording && (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-[#C6A66A] bg-[#F8F5ED] px-3 py-2 text-xs">
               <div className="flex items-center gap-2 text-[#193B2D] font-medium">
