@@ -10,6 +10,7 @@ import {
   Home,
   LayoutDashboard,
   LayoutGrid,
+  LogOut,
   MailCheck,
   Menu,
   Settings,
@@ -17,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { useAuth } from '../context/AuthContext';
 import type { EventItem, Wedding } from '../types';
 import { Badge } from './ui';
 
@@ -31,6 +33,7 @@ export interface WorkspaceContextValue {
 export default function AppShell() {
   const { weddingId, eventId } = useParams();
   const navigate = useNavigate();
+  const { user, logout } = useAuth();
   const [wedding, setWedding] = useState<Wedding | null>(null);
   const [events, setEvents] = useState<EventItem[]>([]);
   const [selectedEventId, setSelectedEventId] = useState<string>(eventId || '');
@@ -171,14 +174,33 @@ export default function AppShell() {
           })}
         </nav>
 
-        <div className="border-t border-[#E8E2D4] p-4 text-xs text-[#5C6860]">
-          <Link
-            to="/"
-            className="mb-2 flex items-center gap-2 font-medium text-[#193B2D] hover:underline"
-          >
-            <Home className="h-3.5 w-3.5" />
-            Public Homepage
-          </Link>
+        <div className="border-t border-[#E8E2D4] p-4 text-xs text-[#5C6860] space-y-2.5">
+          {user && (
+            <div className="rounded-xl border border-[#E4DEC9] bg-[#FBF8F1] p-2.5">
+              <div className="truncate font-semibold text-[#10291F]">{user.fullName}</div>
+              <div className="truncate text-[11px] text-[#6B766E]">{user.email}</div>
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-2">
+            <Link
+              to="/"
+              className="flex items-center gap-1.5 font-medium text-[#193B2D] hover:underline"
+            >
+              <Home className="h-3.5 w-3.5" />
+              Homepage
+            </Link>
+            <button
+              type="button"
+              onClick={async () => {
+                await logout();
+                navigate('/signin', { replace: true });
+              }}
+              className="inline-flex items-center gap-1 font-medium text-[#7D2E28] hover:underline cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          </div>
           <div className="flex items-center justify-between">
             <span>Mode</span>
             <Badge tone={apiMode === 'browser-local' ? 'peach' : 'sage'}>

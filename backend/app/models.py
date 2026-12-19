@@ -97,8 +97,64 @@ class WeddingUpdate(BaseModel):
 
 class Wedding(WeddingCreate):
     weddingId: str
+    ownerUserId: Optional[str] = None
     createdAt: str
     updatedAt: str
+
+
+class AuthRegisterRequest(BaseModel):
+    fullName: str = Field(..., min_length=2, max_length=120)
+    email: str = Field(..., min_length=4, max_length=180)
+    password: str
+    confirmPassword: str
+
+
+class AuthLoginRequest(BaseModel):
+    email: str
+    password: str
+    rememberMe: bool = False
+
+
+class AuthVerifyEmailRequest(BaseModel):
+    email: str
+    otp: str = Field(..., min_length=6, max_length=6)
+
+
+class AuthResendOtpRequest(BaseModel):
+    email: str
+    purpose: Literal["verify_email", "reset_password"] = "verify_email"
+
+
+class AuthForgotPasswordRequest(BaseModel):
+    email: str
+
+
+class AuthResetPasswordRequest(BaseModel):
+    email: str
+    otp: str = Field(..., min_length=6, max_length=6)
+    newPassword: str
+    confirmPassword: str
+
+
+class GoogleCallbackRequest(BaseModel):
+    code: str
+    state: str
+    rememberMe: bool = True
+
+
+class UserPublic(BaseModel):
+    userId: str
+    fullName: str
+    email: str
+    isVerified: bool
+    authProviders: List[str] = Field(default_factory=list)
+    createdAt: str
+
+
+class AuthSessionResponse(BaseModel):
+    user: UserPublic
+    token: str
+    expiresAt: str
 
 
 class EventCreate(BaseModel):

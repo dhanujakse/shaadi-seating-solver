@@ -1,18 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Menu, X } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { Button } from '../ui';
 
-export default function FloatingNavbar({
-  decorativeEnabled,
-  onToggleDecorative,
-  onOpenSignIn,
-}: {
-  decorativeEnabled: boolean;
-  onToggleDecorative: () => void;
-  onOpenSignIn: () => void;
-}) {
+export default function FloatingNavbar() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -43,33 +37,37 @@ export default function FloatingNavbar({
         </Link>
 
         <nav className="hidden items-center gap-8 text-sm font-medium text-[#193B2D] md:flex">
-          <a href="#experience" className="transition-colors hover:text-[#9F7B38]">
-            Experience
+          <a href="#hero" className="transition-colors hover:text-[#9F7B38]">
+            Home
           </a>
           <a href="#features" className="transition-colors hover:text-[#9F7B38]">
             Features
           </a>
-          <a href="#how-it-works" className="transition-colors hover:text-[#9F7B38]">
+          <a href="#seating-demo" className="transition-colors hover:text-[#9F7B38]">
             How It Works
+          </a>
+          <a href="#about" className="transition-colors hover:text-[#9F7B38]">
+            About
           </a>
         </nav>
 
         <div className="hidden items-center gap-2.5 md:flex">
-          <button
-            type="button"
-            onClick={onToggleDecorative}
-            className="rounded-xl border border-[#DFD9C9]/80 bg-[#FBF8F1]/85 px-2.5 py-1.5 text-[11px] font-medium text-[#4D5A52] transition hover:bg-[#E9F0E6] cursor-pointer"
-            title="Toggle decorative motion"
-          >
-            Motion: {decorativeEnabled ? 'On' : 'Reduced'}
-          </button>
-          <Button variant="ghost" size="sm" onClick={onOpenSignIn}>
-            Sign In
-          </Button>
-          <Button size="sm" onClick={() => navigate('/app')}>
-            Start Planning
-            <ArrowRight className="h-4 w-4" />
-          </Button>
+          {user ? (
+            <Button size="sm" onClick={() => navigate('/app')}>
+              Open Dashboard
+              <ArrowRight className="h-4 w-4" />
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" size="sm" onClick={() => navigate('/signin')}>
+                Sign In
+              </Button>
+              <Button size="sm" onClick={() => navigate('/app')}>
+                Start Planning
+                <ArrowRight className="h-4 w-4" />
+              </Button>
+            </>
+          )}
         </div>
 
         <button
@@ -85,36 +83,46 @@ export default function FloatingNavbar({
       {mobileOpen && (
         <div className="border-t border-[#DFD9C9] bg-[#FBF8F1]/98 px-4 py-4 backdrop-blur-md md:hidden">
           <div className="flex flex-col gap-3 text-sm font-medium text-[#193B2D]">
-            <a href="#experience" onClick={() => setMobileOpen(false)} className="py-1">
-              Experience
+            <a href="#hero" onClick={() => setMobileOpen(false)} className="py-1">
+              Home
             </a>
             <a href="#features" onClick={() => setMobileOpen(false)} className="py-1">
               Features
             </a>
-            <a href="#how-it-works" onClick={() => setMobileOpen(false)} className="py-1">
+            <a href="#seating-demo" onClick={() => setMobileOpen(false)} className="py-1">
               How It Works
             </a>
-            <button
-              type="button"
-              onClick={onToggleDecorative}
-              className="w-fit rounded-lg border border-[#DFD9C9] px-3 py-1 text-xs text-[#4D5A52]"
-            >
-              Motion: {decorativeEnabled ? 'On' : 'Reduced'}
-            </button>
+            <a href="#about" onClick={() => setMobileOpen(false)} className="py-1">
+              About
+            </a>
             <div className="mt-1 flex gap-2">
-              <Button
-                variant="secondary"
-                className="flex-1"
-                onClick={() => {
-                  setMobileOpen(false);
-                  onOpenSignIn();
-                }}
-              >
-                Sign In
-              </Button>
-              <Button className="flex-1" onClick={() => navigate('/app')}>
-                Start Planning
-              </Button>
+              {user ? (
+                <Button className="flex-1" onClick={() => navigate('/app')}>
+                  Open Dashboard
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    variant="secondary"
+                    className="flex-1"
+                    onClick={() => {
+                      setMobileOpen(false);
+                      navigate('/signin');
+                    }}
+                  >
+                    Sign In
+                  </Button>
+                  <Button
+                    className="flex-1"
+                    onClick={() => {
+                      setMobileOpen(false);
+                      navigate('/app');
+                    }}
+                  >
+                    Start Planning
+                  </Button>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -122,4 +130,3 @@ export default function FloatingNavbar({
     </header>
   );
 }
-

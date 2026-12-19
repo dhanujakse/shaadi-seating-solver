@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMotionValueEvent, useScroll } from 'framer-motion';
-import { ArrowRight, CheckCircle2, Cpu, Play, RotateCcw } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Play, RotateCcw } from 'lucide-react';
 import { Button } from '../ui';
 import type { Guest } from '../../types';
 import { getCharacterAppearance } from '../../utils/characterAppearance';
@@ -29,8 +29,8 @@ const DEMO_GUESTS: Guest[] = [
   ['Neha K.', 'Close Friends', 'adult', false],
   ['Siddharth I.', 'Close Friends', 'adult', false],
   ['Priya M.', 'Close Friends', 'adult', false],
-  ['Dr. Mathew', 'VIP', 'elderly', false],
-  ['Grace M.', 'VIP', 'adult', false],
+  ['Dr. Mathew', 'VIP Elders', 'elderly', false],
+  ['Grace M.', 'VIP Elders', 'adult', false],
 ].map(([name, fam, age, acc], idx) => ({
   guestId: `home_demo_${idx + 1}`,
   weddingId: 'home_preview',
@@ -46,13 +46,17 @@ const DEMO_GUESTS: Guest[] = [
   createdAt: '',
 }));
 
-const TABLES = [
-  { id: 'T1', label: 'Table 1 · Nair Family', cx: 205, cy: 265, r: 44 },
-  { id: 'T2', label: 'Table 2 · Malhotra Family', cx: 450, cy: 265, r: 44 },
-  { id: 'T3', label: 'Table 3 · Friends & VIP', cx: 695, cy: 265, r: 44 },
-];
+type DemoPattern = 'ceremony_mixed' | 'u_courtyard';
 
-const ENTRANCE = { x: 450, y: 432 };
+interface SeatTarget {
+  x: number;
+  y: number;
+  seatLabel: string;
+  zoneLabel: string;
+  inwardTilt: number;
+}
+
+const ENTRANCE = { x: 450, y: 440 };
 
 function clamp01(v: number) {
   return Math.max(0, Math.min(1, v));
@@ -69,6 +73,7 @@ export default function SceneFourSignatureSeating({
 }) {
   const navigate = useNavigate();
   const containerRef = useRef<HTMLElement | null>(null);
+  const [pattern, setPattern] = useState<DemoPattern>('ceremony_mixed');
   const [scrollProg, setScrollProg] = useState(0);
   const [manualProg, setManualProg] = useState<number | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
@@ -86,7 +91,6 @@ export default function SceneFourSignatureSeating({
     }
   });
 
-  // Gentle real-presence breathing / conversation micro-sway for seated guests
   useEffect(() => {
     if (!animationsActive) return;
     let raf: number;
@@ -100,36 +104,105 @@ export default function SceneFourSignatureSeating({
 
   const progress = manualProg !== null ? manualProg : animationsActive ? scrollProg : 0.85;
 
-  const seatTargets = useMemo(() => {
-    const out: {
-      x: number;
-      y: number;
-      tableCx: number;
-      tableCy: number;
-      tableLabel: string;
-      seatLabel: string;
-      inwardTilt: number;
-    }[] = [];
-    TABLES.forEach((tbl) => {
-      for (let i = 0; i < 8; i++) {
-        const angle = (2 * Math.PI * i) / 8 - Math.PI / 2;
-        const sx = tbl.cx + (tbl.r + 23) * Math.cos(angle);
-        const sy = tbl.cy + (tbl.r + 23) * Math.sin(angle);
-        // Subtle head/shoulder lean toward table center so guests feel gathered around the table
-        const inwardTilt = Math.max(-9, Math.min(9, ((tbl.cx - sx) / 60) * 8));
+  // Authentic Indian Wedding Seat Coordinates (24 seats, zero generic round conference tables)
+  const seatTargets = useMemo<SeatTarget[]>(() => {
+    const out: SeatTarget[] = [];
+
+    if (pattern === 'ceremony_mixed') {
+      // Block A (Left rectangular rows facing stage: 2 rows x 4 seats = 8 seats)
+      for (let r = 0; r < 2; r++) {
+        for (let c = 0; c < 4; c++) {
+          out.push({
+            x: 175 + c * 52,
+            y: 162 + r * 66,
+            seatLabel: `Left Row ${r + 1}-${c + 1}`,
+            zoneLabel: 'Side A Ceremony Block',
+            inwardTilt: 4,
+          });
+        }
+      }
+      // Block B (Right rectangular rows facing stage: 2 rows x 4 seats = 8 seats)
+      for (let r = 0; r < 2; r++) {
+        for (let c = 0; c < 4; c++) {
+          out.push({
+            x: 565 + c * 52,
+            y: 162 + r * 66,
+            seatLabel: `Right Row ${r + 1}-${c + 1}`,
+            zoneLabel: 'Side B Ceremony Block',
+            inwardTilt: -4,
+          });
+        }
+      }
+      // Rear Left Lounge Sofa (4 seats)
+      for (let c = 0; c < 4; c++) {
         out.push({
-          x: sx,
-          y: sy,
-          tableCx: tbl.cx,
-          tableCy: tbl.cy,
-          tableLabel: tbl.label,
-          seatLabel: `${tbl.id}-S${i + 1}`,
-          inwardTilt,
+          x: 168 + c * 54,
+          y: 334,
+          seatLabel: `Lounge A-${c + 1}`,
+          zoneLabel: 'Family Lounge Sofa',
+          inwardTilt: 3,
         });
       }
-    });
+      // Rear Right Lounge Sofa (4 seats)
+      for (let c = 0; c < 4; c++) {
+        out.push({
+          x: 572 + c * 54,
+          y: 334,
+          seatLabel: `Lounge B-${c + 1}`,
+          zoneLabel: 'Elders & VIP Sofa',
+          inwardTilt: -3,
+        });
+      }
+      return out;
+    }
+
+    // U-Shaped Courtyard Banquet Formation around Central Focal Floor (24 seats)
+    // Left Wing (8 seats along rectangular banquet table)
+    for (let i = 0; i < 4; i++) {
+      out.push({
+        x: 138,
+        y: 150 + i * 58,
+        seatLabel: `West Wing-${i + 1}`,
+        zoneLabel: 'West Banquet Wing',
+        inwardTilt: 6,
+      });
+      out.push({
+        x: 242,
+        y: 150 + i * 58,
+        seatLabel: `West Inner-${i + 1}`,
+        zoneLabel: 'West Banquet Wing',
+        inwardTilt: -6,
+      });
+    }
+    // Right Wing (8 seats along rectangular banquet table)
+    for (let i = 0; i < 4; i++) {
+      out.push({
+        x: 658,
+        y: 150 + i * 58,
+        seatLabel: `East Inner-${i + 1}`,
+        zoneLabel: 'East Banquet Wing',
+        inwardTilt: 6,
+      });
+      out.push({
+        x: 762,
+        y: 150 + i * 58,
+        seatLabel: `East Wing-${i + 1}`,
+        zoneLabel: 'East Banquet Wing',
+        inwardTilt: -6,
+      });
+    }
+    // Front Top Lounge / Head Wing (8 seats along lower U-curve)
+    for (let i = 0; i < 8; i++) {
+      out.push({
+        x: 286 + i * 47,
+        y: 368,
+        seatLabel: `South Wing-${i + 1}`,
+        zoneLabel: 'Courtyard U-Wing',
+        inwardTilt: 0,
+      });
+    }
     return out;
-  }, []);
+  }, [pattern]);
 
   const triggerPlayDemo = () => {
     if (animTimerRef.current) cancelAnimationFrame(animTimerRef.current);
@@ -153,12 +226,12 @@ export default function SceneFourSignatureSeating({
 
   const stageStatus =
     progress < 0.14
-      ? 'Tables ready — 24 vacant seats awaiting optimization'
+      ? 'Venue ready — rectangular rows & lounge seats awaiting guests'
       : progress < 0.24
-        ? 'Optimizing family groups & accessibility constraints...'
-        : progress < 0.82
-          ? 'Assigning seats — guests moving from entrance to tables...'
-          : 'Every guest finds their place — 24/24 seated · 0 conflicts';
+      ? 'Optimizing family groups, aisle access & comfort preferences...'
+      : progress < 0.82
+      ? 'Guests walking up the central aisle to their assigned seats...'
+      : 'Every guest finds their place — 24/24 seated · 0 conflicts';
 
   const seatedCount = DEMO_GUESTS.filter((_, idx) => {
     const startAt = 0.2 + idx * 0.02;
@@ -167,14 +240,14 @@ export default function SceneFourSignatureSeating({
 
   return (
     <section
+      id="seating-demo"
       ref={containerRef}
       className="relative bg-[#FBF8F1] py-16 lg:min-h-[210vh] lg:py-0"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:sticky lg:top-16 lg:flex lg:min-h-[calc(100vh-4rem)] lg:flex-col lg:justify-center lg:px-8 lg:py-10">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <div className="inline-flex items-center gap-2 rounded-full border border-[#CBD8C6] bg-[#E9F0E6] px-3 py-1 text-xs font-semibold text-[#193B2D]">
-              <Cpu className="h-3.5 w-3.5" />
+            <div className="inline-flex items-center rounded-full border border-[#CBD8C6] bg-[#E9F0E6] px-3 py-1 text-xs font-semibold text-[#193B2D]">
               Interactive Sample Preview
             </div>
             <h2 className="mt-3 font-serif-display text-4xl font-semibold text-[#10291F] sm:text-5xl">
@@ -182,7 +255,33 @@ export default function SceneFourSignatureSeating({
             </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Switch between Indian Ceremony + Lounge and U-Shaped Courtyard */}
+            <div className="inline-flex rounded-xl border border-[#DFD9C9] bg-[#FFFFFF] p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setPattern('ceremony_mixed')}
+                className={`rounded-lg px-2.5 py-1.5 font-semibold cursor-pointer ${
+                  pattern === 'ceremony_mixed'
+                    ? 'bg-[#193B2D] text-white'
+                    : 'text-[#4D5A52] hover:bg-[#F2ECE0]'
+                }`}
+              >
+                Two-Block + Lounge
+              </button>
+              <button
+                type="button"
+                onClick={() => setPattern('u_courtyard')}
+                className={`rounded-lg px-2.5 py-1.5 font-semibold cursor-pointer ${
+                  pattern === 'u_courtyard'
+                    ? 'bg-[#193B2D] text-white'
+                    : 'text-[#4D5A52] hover:bg-[#F2ECE0]'
+                }`}
+              >
+                U-Shaped Courtyard
+              </button>
+            </div>
+
             <Button size="sm" variant="secondary" onClick={triggerPlayDemo}>
               <Play className="h-3.5 w-3.5" />
               Animate Seating
@@ -216,34 +315,41 @@ export default function SceneFourSignatureSeating({
           </div>
 
           <div className="relative overflow-hidden rounded-2xl border border-[#DFD9C9] bg-[#FBF8F1]">
-            <svg viewBox="0 0 900 470" className="h-auto w-full select-none">
+            <svg viewBox="0 0 900 475" className="h-auto w-full select-none">
               <defs>
                 <pattern id="homeGrid" width="30" height="30" patternUnits="userSpaceOnUse">
                   <path d="M 30 0 L 0 0 0 30" fill="none" stroke="#EDE6D6" strokeWidth="1" />
                 </pattern>
                 <radialGradient id="stageWarmth" cx="50%" cy="50%" r="50%">
-                  <stop offset="0%" stopColor="#F5DBA6" stopOpacity="0.4" />
+                  <stop offset="0%" stopColor="#F5DBA6" stopOpacity="0.45" />
                   <stop offset="100%" stopColor="#F5DBA6" stopOpacity="0" />
                 </radialGradient>
               </defs>
-              <rect width="900" height="470" fill="url(#homeGrid)" />
+              <rect width="900" height="475" fill="url(#homeGrid)" />
 
-              {/* Soft ambient lighting pools around stage and tables */}
-              <ellipse cx="450" cy="60" rx="220" ry="70" fill="url(#stageWarmth)" />
-              {TABLES.map((t) => (
-                <circle key={`glow_${t.id}`} cx={t.cx} cy={t.cy} r={88} fill="url(#stageWarmth)" />
-              ))}
+              <ellipse cx="450" cy="64" rx="250" ry="74" fill="url(#stageWarmth)" />
 
-              {/* Focal Stage */}
+              {/* Ceremony / Celebration Stage */}
               <rect
-                x="280"
-                y="24"
-                width="340"
-                height="68"
-                rx="12"
+                x="265"
+                y="22"
+                width="370"
+                height="72"
+                rx="14"
                 fill="#E9DEC8"
                 stroke="#C6A66A"
                 strokeWidth="2"
+              />
+              <rect
+                x="285"
+                y="32"
+                width="330"
+                height="52"
+                rx="9"
+                fill="none"
+                stroke="#C6A66A"
+                strokeOpacity="0.45"
+                strokeDasharray="4 4"
               />
               <text
                 x="450"
@@ -256,22 +362,161 @@ export default function SceneFourSignatureSeating({
                 Ceremony &amp; Celebration Stage
               </text>
 
-              {/* Central Processional Aisle */}
-              <rect
-                x="422"
-                y="102"
-                width="56"
-                height="295"
-                rx="8"
-                fill="#F4E5E2"
-                stroke="#DFC1BB"
-                strokeDasharray="5 5"
-              />
+              {pattern === 'ceremony_mixed' ? (
+                <>
+                  {/* Wide Open Central Processional Aisle */}
+                  <rect
+                    x="412"
+                    y="108"
+                    width="76"
+                    height="292"
+                    rx="10"
+                    fill="#F4E5E2"
+                    stroke="#DFC1BB"
+                    strokeDasharray="5 5"
+                  />
+                  <text
+                    x="450"
+                    y="256"
+                    textAnchor="middle"
+                    fill="#8C514B"
+                    fontSize="10"
+                    fontWeight="600"
+                  >
+                    Central Aisle
+                  </text>
+
+                  {/* Left & Right Rectangular Seating Zones */}
+                  <rect
+                    x="130"
+                    y="124"
+                    width="246"
+                    height="146"
+                    rx="14"
+                    fill="#E9F0E6"
+                    fillOpacity="0.55"
+                    stroke="#CBD8C6"
+                  />
+                  <text x="253" y="142" textAnchor="middle" fill="#193B2D" fontSize="10" fontWeight="600">
+                    Side A Rectangular Rows
+                  </text>
+
+                  <rect
+                    x="524"
+                    y="124"
+                    width="246"
+                    height="146"
+                    rx="14"
+                    fill="#E9F0E6"
+                    fillOpacity="0.55"
+                    stroke="#CBD8C6"
+                  />
+                  <text x="647" y="142" textAnchor="middle" fill="#193B2D" fontSize="10" fontWeight="600">
+                    Side B Rectangular Rows
+                  </text>
+
+                  {/* Pastel Rear Lounge Sofas */}
+                  <rect
+                    x="136"
+                    y="302"
+                    width="234"
+                    height="62"
+                    rx="16"
+                    fill="#DCE5D9"
+                    stroke="#B6C9B2"
+                    strokeWidth="1.5"
+                  />
+                  <text x="253" y="382" textAnchor="middle" fill="#5C6860" fontSize="10">
+                    Family Lounge Sofa
+                  </text>
+
+                  <rect
+                    x="530"
+                    y="302"
+                    width="234"
+                    height="62"
+                    rx="16"
+                    fill="#F4E5E2"
+                    stroke="#DEC0BA"
+                    strokeWidth="1.5"
+                  />
+                  <text x="647" y="382" textAnchor="middle" fill="#5C6860" fontSize="10">
+                    Elders &amp; VIP Lounge Sofa
+                  </text>
+                </>
+              ) : (
+                <>
+                  {/* U-Shaped Courtyard: Central Open Celebration Space + Rectangular Banquet Wings */}
+                  <rect
+                    x="306"
+                    y="124"
+                    width="288"
+                    height="196"
+                    rx="18"
+                    fill="#F4E5E2"
+                    fillOpacity="0.55"
+                    stroke="#DFC1BB"
+                    strokeDasharray="6 5"
+                  />
+                  <text
+                    x="450"
+                    y="224"
+                    textAnchor="middle"
+                    fill="#78342E"
+                    fontSize="12"
+                    fontWeight="600"
+                  >
+                    Open Courtyard Space
+                  </text>
+
+                  {/* Left Rectangular Banquet Table */}
+                  <rect
+                    x="166"
+                    y="132"
+                    width="48"
+                    height="210"
+                    rx="10"
+                    fill="#E9F0E6"
+                    stroke="#C6A66A"
+                    strokeWidth="1.8"
+                  />
+                  <text x="190" y="122" textAnchor="middle" fill="#193B2D" fontSize="10" fontWeight="600">
+                    West Wing
+                  </text>
+
+                  {/* Right Rectangular Banquet Table */}
+                  <rect
+                    x="686"
+                    y="132"
+                    width="48"
+                    height="210"
+                    rx="10"
+                    fill="#E9F0E6"
+                    stroke="#C6A66A"
+                    strokeWidth="1.8"
+                  />
+                  <text x="710" y="122" textAnchor="middle" fill="#193B2D" fontSize="10" fontWeight="600">
+                    East Wing
+                  </text>
+
+                  {/* South Connecting Courtyard Table */}
+                  <rect
+                    x="266"
+                    y="346"
+                    width="368"
+                    height="44"
+                    rx="10"
+                    fill="#F8EBDD"
+                    stroke="#C6A66A"
+                    strokeWidth="1.8"
+                  />
+                </>
+              )}
 
               {/* Entrance */}
               <rect
                 x="375"
-                y="412"
+                y="418"
                 width="150"
                 height="38"
                 rx="10"
@@ -280,7 +525,7 @@ export default function SceneFourSignatureSeating({
               />
               <text
                 x="450"
-                y="435"
+                y="441"
                 textAnchor="middle"
                 fill="#193B2D"
                 fontSize="12"
@@ -289,50 +534,7 @@ export default function SceneFourSignatureSeating({
                 Venue Entrance
               </text>
 
-              {/* Tables with Floral Centerpiece */}
-              {TABLES.map((tbl) => (
-                <g key={tbl.id}>
-                  <circle
-                    cx={tbl.cx}
-                    cy={tbl.cy}
-                    r={tbl.r + 3}
-                    fill="#10291F"
-                    opacity="0.06"
-                  />
-                  <circle
-                    cx={tbl.cx}
-                    cy={tbl.cy}
-                    r={tbl.r}
-                    fill="#E7EFE5"
-                    stroke="#C6A66A"
-                    strokeWidth="2"
-                  />
-                  {/* Centerpiece floral ring */}
-                  <circle cx={tbl.cx} cy={tbl.cy} r={11} fill="#F4E5E2" stroke="#D9B9B2" strokeWidth="1" />
-                  <circle cx={tbl.cx} cy={tbl.cy} r={4.5} fill="#E4A853" />
-                  <text
-                    x={tbl.cx}
-                    y={tbl.cy + 26}
-                    textAnchor="middle"
-                    fill="#10291F"
-                    fontSize="10"
-                    fontWeight="600"
-                  >
-                    {tbl.id}
-                  </text>
-                  <text
-                    x={tbl.cx}
-                    y={tbl.cy + 98}
-                    textAnchor="middle"
-                    fill="#5C6860"
-                    fontSize="11"
-                  >
-                    {tbl.label}
-                  </text>
-                </g>
-              ))}
-
-              {/* Seat Cushions with Approaching Glow */}
+              {/* Seat Cushions / Chairs */}
               {seatTargets.map((s, idx) => {
                 const startAt = 0.2 + idx * 0.02;
                 const isApproaching = progress >= startAt && progress < startAt + 0.14;
@@ -340,19 +542,23 @@ export default function SceneFourSignatureSeating({
                 return (
                   <g key={idx}>
                     {isApproaching && (
-                      <circle
-                        cx={s.x}
-                        cy={s.y}
-                        r="15"
+                      <rect
+                        x={s.x - 16}
+                        y={s.y - 16}
+                        width="32"
+                        height="32"
+                        rx="10"
                         fill="rgba(198,166,106,0.22)"
                         stroke="#C6A66A"
                         strokeWidth="1.2"
                       />
                     )}
-                    <circle
-                      cx={s.x}
-                      cy={s.y}
-                      r="11"
+                    <rect
+                      x={s.x - 12}
+                      y={s.y - 12}
+                      width="24"
+                      height="24"
+                      rx="7"
                       fill={isClaimed ? '#DCE5D9' : '#FFFFFF'}
                       stroke={isClaimed ? '#193B2D' : '#9AA29C'}
                       strokeDasharray={isClaimed ? undefined : '3 2'}
@@ -361,7 +567,7 @@ export default function SceneFourSignatureSeating({
                 );
               })}
 
-              {/* Realistic Illustrated SVG Guest Characters */}
+              {/* Realistic Illustrated Guest Characters Walking Up the Central Aisle */}
               {DEMO_GUESTS.map((guest, idx) => {
                 const startAt = 0.2 + idx * 0.02;
                 const travelSpan = 0.14;
@@ -370,10 +576,12 @@ export default function SceneFourSignatureSeating({
                 const t = clamp01((progress - startAt) / travelSpan);
                 const u = easeInOut(t);
                 const target = seatTargets[idx];
-                const startX = ENTRANCE.x + ((idx % 5) - 2) * 14;
+                const startX = ENTRANCE.x + ((idx % 5) - 2) * 12;
                 const startY = ENTRANCE.y - 6;
-                const ctrlX = (startX + target.x) / 2 + (idx % 2 === 0 ? 24 : -24);
-                const ctrlY = (startY + target.y) / 2 - 22;
+
+                // Walk up the open middle aisle first, then turn toward left/right seat
+                const ctrlX = 450;
+                const ctrlY = Math.min(startY - 35, target.y + 36);
                 const inv = 1 - u;
 
                 const x = inv * inv * startX + 2 * inv * u * ctrlX + u * u * target.x;
@@ -383,11 +591,8 @@ export default function SceneFourSignatureSeating({
                 const stride = !isSeated && t > 0 ? Math.sin(walkPhase) : 0;
                 const bob = !isSeated && t > 0 ? -Math.abs(stride) * 2.6 : 0;
 
-                // Subtle live seated conversation/breathing sway once seated
                 const idleSway =
-                  isSeated && animationsActive
-                    ? Math.sin(idlePhase + idx * 1.3) * 1.4
-                    : 0;
+                  isSeated && animationsActive ? Math.sin(idlePhase + idx * 1.3) * 1.2 : 0;
                 const leanAngle = isSeated ? target.inwardTilt * 0.45 + idleSway : stride * 2.5;
 
                 const app = getCharacterAppearance(guest);
@@ -404,7 +609,6 @@ export default function SceneFourSignatureSeating({
                     {isHovered && (
                       <circle r="18" fill="rgba(198,166,106,0.26)" stroke="#C6A66A" strokeWidth="2" />
                     )}
-                    {/* Ground contact shadow */}
                     <ellipse
                       cx="0"
                       cy={isSeated ? 9.5 : 13.5}
@@ -414,20 +618,15 @@ export default function SceneFourSignatureSeating({
                     />
                     {!isSeated ? (
                       <>
-                        {/* Walking stride legs + shoes */}
                         <rect x="-4" y={3.8 + stride * 1.6} width="2.9" height="8.2" rx="1.4" fill="#353E38" />
                         <ellipse cx="-2.6" cy={12.4 + stride * 1.6} rx="2" ry="1" fill="#232925" />
                         <rect x="1.1" y={3.8 - stride * 1.6} width="2.9" height="8.2" rx="1.4" fill="#353E38" />
                         <ellipse cx="2.5" cy={12.4 - stride * 1.6} rx="2" ry="1" fill="#232925" />
-
-                        {/* Neck & Torso */}
                         <rect x="-1.6" y="-6.6" width="3.2" height="2.8" rx="1.2" fill={app.skin} />
                         <rect x="-5.8" y="-4.8" width="11.6" height="10" rx="3.8" fill={app.outfitPrimary} />
                         {app.hasStole && (
                           <path d="M -3.8 -4.4 L -0.8 4.8" stroke={app.outfitAccent} strokeWidth="2.2" strokeLinecap="round" />
                         )}
-
-                        {/* Swinging arms */}
                         <line
                           x1="-5.8"
                           y1="-3"
@@ -451,7 +650,6 @@ export default function SceneFourSignatureSeating({
                       </>
                     ) : (
                       <>
-                        {/* Seated posture */}
                         <rect x="-6.6" y="3.4" width="13.2" height="5.2" rx="2.6" fill="#353E38" />
                         <rect x="-1.6" y="-6.2" width="3.2" height="2.6" rx="1.2" fill={app.skin} />
                         <rect x="-5.6" y="-4.4" width="11.2" height="9" rx="3.6" fill={app.outfitPrimary} />
@@ -463,13 +661,11 @@ export default function SceneFourSignatureSeating({
                       </>
                     )}
 
-                    {/* Hair back */}
                     {app.hairStyle === 'bun' && <circle cx="0" cy="-13.4" r="2.6" fill={app.hairColor} />}
                     {app.hairStyle === 'wavy' && (
                       <rect x="-5.4" y="-13" width="10.8" height="8" rx="4.2" fill={app.hairColor} />
                     )}
 
-                    {/* Head + Hair + Expression */}
                     <circle cx="0" cy="-8.9" r="4.5" fill={app.skin} />
                     <path d="M -4.4 -9.4 A 4.5 4.5 0 0 1 4.4 -9.4 Z" fill={app.hairColor} />
                     <circle cx="-1.5" cy="-8.8" r="0.55" fill="#1E2421" />

@@ -20,6 +20,10 @@ from .models import (
 
 
 DEFAULT_STATE: Dict[str, Any] = {
+    "users": {},
+    "sessions": {},
+    "otps": {},
+    "oauth_states": {},
     "weddings": {},
     "events": {},
     "guests": {},

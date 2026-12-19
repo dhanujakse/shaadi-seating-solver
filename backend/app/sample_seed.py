@@ -28,12 +28,13 @@ def _uid(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
 
 
-def create_sample_celebration(store: Store) -> Wedding:
+def create_sample_celebration(store: Store, owner_user_id: str | None = None) -> Wedding:
     """Create a realistic, culturally inclusive multi-event Indian wedding celebration."""
     now = _now()
     wid = _uid("wed")
     wedding = Wedding(
         weddingId=wid,
+        ownerUserId=owner_user_id,
         name="Meera & Kabir — Winter Courtyard Celebrations",
         coupleOrFamilyNames="Meera Nair & Kabir Malhotra",
         startDate="2026-12-26",
