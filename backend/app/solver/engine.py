@@ -11,6 +11,7 @@ from ..models import (
 )
 from . import rules
 from .problem import Problem, build, choose_chairs, starting_plan
+from .reasons import RULES, Room, rule_check
 
 
 def impossible(event: Event, layout: Layout, guests: List[Guest], result_id: str, problems: List[PlanProblem]) -> OptimizationResult:
@@ -44,46 +45,19 @@ def make_plan(event: Event, layout: Layout, guests: List[Guest], req: Optimizati
     broken = [c for c in rules.check(layout, guests, event, chairs) if c.severity == "hard"]
     if broken:
         raise RuntimeError(f"Optimizer broke a rule ({broken[0].code}); the plan was discarded")
-    result = describe(p, chairs, layout, event, result_id, status)
+    result = describe(p, chairs, layout, event, guests, result_id, status)
     result.solveDurationMs = int((time.perf_counter() - began) * 1000)
     return result
 
 
-def describe(p: Problem, chairs: Dict[str, str], layout: Layout, event: Event, result_id: str, status: str) -> OptimizationResult:
+def describe(p: Problem, chairs: Dict[str, str], layout: Layout, event: Event, everyone: List[Guest], result_id: str, status: str) -> OptimizationResult:
     seat_at = {s.seatId: (o, s) for o in p.tables for s in o.seats}
     table_of = {gid: seat_at[seat][0].objectId for seat, gid in chairs.items()}
     label = {o.objectId: o.label for o in p.tables}
-    warm = {o.objectId: w for o, w in zip(p.tables, p.warm)}
-    walk = {o.objectId: w for o, w in zip(p.tables, p.walk)}
-
-    families: Dict[str, List[Guest]] = defaultdict(list)
-    for g in p.guests.values():
-        families[g.familyGroupId or g.familyGroupName or g.guestId].append(g)
-    families = {k: v for k, v in families.items() if len(v) > 1}
-    together = sum(len({table_of.get(g.guestId) for g in v}) == 1 for v in families.values())
-    want_warm = [g for g in p.guests.values() if g.ageCategory == "elderly" or g.comfortPreferences.preferSheltered]
-    got_warm = sum(warm.get(table_of.get(g.guestId, ""), False) for g in want_warm)
-    want_near = [g for g in p.guests.values() if g.ageCategory == "elderly" or g.comfortPreferences.preferShortWalk]
-    got_near = sum(walk.get(table_of.get(g.guestId, ""), 10) <= 5 for g in want_near)
-    need_access = [g for g in p.guests.values() if g.requiresAccessibleSeat]
-
-    def has_adult(child: Guest, family: List[Guest]) -> bool:
-        return any(a.ageCategory != "child" and table_of.get(a.guestId) == table_of.get(child.guestId) for a in family)
-
-    with_adults = [(g, v) for v in families.values() if any(a.ageCategory != "child" for a in v) for g in v if g.ageCategory == "child"]
-    minded = sum(has_adult(g, v) for g, v in with_adults)
-
-    facts: List[str] = []
-    if families:
-        facts.append(f"{together} of {len(families)} families sit together at one table.")
-    if with_adults:
-        facts.append(f"{minded} of {len(with_adults)} children sit with an adult from their family.")
-    if want_warm:
-        facts.append(f"{got_warm} of {len(want_warm)} seniors and guests who asked for warmth have a warm seat.")
-    if need_access:
-        facts.append(f"All {len(need_access)} guests who need a wheelchair-friendly seat have one." if status in ("OPTIMAL", "FEASIBLE") else f"{len(need_access)} guests need a wheelchair-friendly seat.")
-    if p.foes:
-        facts.append(f"{len(p.foes)} pairs who must be kept apart are at different tables.")
+    planned = layout.model_copy(update={"assignments": chairs})
+    rule_results = rule_check(planned, everyone, event)
+    # The rules that cannot be broken are only worth a line when they applied to someone
+    facts = [f"{r.met} of {r.total} {r.text}." for r in rule_results]
 
     moved = [
         MovedGuest(guestId=gid, name=p.guests[gid].name, fromTable=label[p.tables[t].objectId], toTable=label[table_of[gid]])
@@ -92,6 +66,14 @@ def describe(p: Problem, chairs: Dict[str, str], layout: Layout, event: Event, r
     ]
     if p.before:
         facts.append("Nobody who already had a seat was moved." if not moved else f"{len(moved)} of {len(p.before)} people who already had a seat were moved to another table.")
+
+    fresh = [gid for gid in table_of if gid not in p.before] if p.before else []
+    changed = {gid for gid, keep in p.loose.items() if keep == 0} & table_of.keys()
+    room = Room(planned, everyone, event) if fresh or changed else None
+    still_open = [
+        f"{p.guests[gid].name}: {f.text}" for gid in [*sorted(changed), *fresh] for f in room.findings(p.guests[gid])  # type: ignore[union-attr]
+        if not f.ok and f.rule in (RULES if gid in changed else (7, 8, 10, 11, 12, 19))  # for newcomers, only being apart from their people or from a restroom they need
+    ]
 
     left_out = [g for g in p.guests.values() if g.guestId not in table_of]
     problems: List[PlanProblem] = []
@@ -106,8 +88,7 @@ def describe(p: Problem, chairs: Dict[str, str], layout: Layout, event: Event, r
         ))
 
     total = sum(p.cap)
-    wishes = len(families) + len(want_warm) + len(want_near) + len(with_adults)
-    granted = together + got_warm + got_near + minded
+    wishes, granted = sum(r.total for r in rule_results), sum(r.met for r in rule_results)
     seated_at: Dict[str, int] = defaultdict(int)
     for oid in table_of.values():
         seated_at[oid] += 1
@@ -123,6 +104,8 @@ def describe(p: Problem, chairs: Dict[str, str], layout: Layout, event: Event, r
         ],
         unassignedGuests=[{"guestId": g.guestId, "name": g.name} for g in left_out],
         movedGuests=moved,
+        newlySeated=[MovedGuest(guestId=gid, name=p.guests[gid].name, fromTable="", toTable=label[table_of[gid]]) for gid in fresh],
+        stillOpen=still_open[:8],
         tableOccupancy=[TableOccupancy(objectId=o.objectId, label=o.label, seated=seated_at[o.objectId], capacity=rules.capacity_of(o)) for o in p.tables],
         softSatisfactionPercent=round(100 * granted / wishes, 1) if wishes else 100.0,
         capacityUtilizationPercent=round(100 * len(chairs) / total, 1) if total else 0.0,

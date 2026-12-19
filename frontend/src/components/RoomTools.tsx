@@ -1,7 +1,7 @@
 import { Copy, RotateCw, Trash2 } from 'lucide-react';
-import { newPiece, PIECES, turned, uid, withSeats } from '../room';
+import { newPiece, PIECES, turned, uid, withObjects, withSeats } from '../room';
 import type { ComfortType, Guest, Room, RoomObject } from '../types';
-import { Button, Card, Check, Input, Select } from './ui';
+import { Button, Card, Check, Input, Select } from './kit';
 
 /** Everything for changing the room itself: add, name, size, turn and remove pieces, and mark chairs. */
 export default function RoomTools({ room, guests, pieceId, seatId, onPick, onChange, onNewStyle }: {
@@ -14,9 +14,7 @@ export default function RoomTools({ room, guests, pieceId, seatId, onPick, onCha
   const withPieces = (objects: RoomObject[]) => {
     const chairs = new Set(objects.flatMap((o) => o.seats.map((s) => s.seatId)));
     const assignments = Object.fromEntries(Object.entries(room.assignments).filter(([s]) => chairs.has(s)));
-    const canvasHeight = Math.max(room.canvasHeight, ...objects.map((o) => o.y + o.height + 20));
-    const canvasWidth = Math.max(room.canvasWidth, ...objects.map((o) => o.x + o.width + 20));
-    onChange({ ...room, objects, assignments, canvasHeight, canvasWidth });
+    onChange({ ...withObjects(room, objects), assignments });
   };
   const edit = (next: RoomObject) => withPieces(room.objects.map((o) => (o.objectId === next.objectId ? next : o)));
   const add = (o: RoomObject) => { withPieces([...room.objects, o]); onPick(o.objectId); };
@@ -41,6 +39,7 @@ export default function RoomTools({ room, guests, pieceId, seatId, onPick, onCha
                 <option value="outdoor_exposed">Open air</option><option value="wind_exposed">Open and windy</option>
               </Select>
             )}
+            {piece.type === 'restroom' && <Check label="Wheelchair-friendly" hint="A wide door, no steps, rails to hold, and room to turn. Ask the venue if you are not sure." checked={!!piece.wheelchairFriendly} onChange={(e) => edit({ ...piece, wheelchairFriendly: e.target.checked })} />}
             {piece.seats.length === 0 && piece.type !== 'heater' && (
               <div className="grid grid-cols-2 gap-3">
                 <Input label="Width" type="number" min={30} max={2000} step={10} value={Math.round(piece.width)} onChange={(e) => { const width = e.target.valueAsNumber; if (width >= 10 && width <= 2000) edit({ ...piece, width }); }} />

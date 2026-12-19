@@ -1,14 +1,16 @@
 """The whole product through its API, on both storage engines (SQLite and DynamoDB)."""
 import os
+import re
 import time
 import uuid
+from urllib.parse import parse_qs, urlsplit
 
 import boto3
 import pytest
 from fastapi.testclient import TestClient
 from moto import mock_aws
 
-from app import repo as repo_module
+from app import outside, repo as repo_module
 from app.db import DynamoTable, LocalTable
 from app.main import app
 
@@ -46,9 +48,12 @@ def visitor():
     return Person(app, raise_server_exceptions=False)
 
 
+GOOD = "Correct-horse-7"
+
+
 def sign_up(name="asha"):
     p = visitor()
-    s = p.ok("POST", "/api/auth/register", json={"name": "Asha Planner", "username": f"{name}-{uuid.uuid4().hex[:6]}", "password": "correct horse"})
+    s = p.ok("POST", "/api/auth/register", json={"fullName": "Asha Planner", "email": f"{name}-{uuid.uuid4().hex[:6]}@example.com", "password": GOOD})
     p.headers["Authorization"] = f"Bearer {s['token']}"
     p.username = s["user"]["username"]
     return p
@@ -81,7 +86,7 @@ def test_the_whole_story():
     asha = sign_up()
     wid, _, eid = new_wedding(asha)
     steps = {s["key"]: s["done"] for s in asha.ok("GET", f"/api/weddings/{wid}/overview")["steps"]}
-    assert steps == {"event": True, "venue": True, "tables": False, "guests": False, "plan": False, "publish": False}
+    assert steps == {"event": True, "venue": True, "tables": False, "guests": False, "about": False, "plan": False, "publish": False}
 
     room = asha.ok("POST", f"/api/events/{eid}/layout/apply-template", json={"template": "round_table", "guestCountHint": 10})
     assert sum(len(o["seats"]) for o in room["objects"]) >= 10
@@ -131,7 +136,174 @@ def test_the_whole_story():
     assert before.items() <= after.items()
     asha.ok("POST", f"/api/events/{eid}/publish")
     assert "Late Guest" in asha.ok("GET", f"/api/events/{eid}/plan.csv?published=true")
-    assert all(s["done"] for s in asha.ok("GET", f"/api/weddings/{wid}/overview")["steps"])
+    left = lambda: [s["key"] for s in asha.ok("GET", f"/api/weddings/{wid}/overview")["steps"] if not s["done"]]  # noqa: E731
+    assert left() == ["about"], "the organizer has not said who these families are"
+    for g in asha.ok("GET", f"/api/weddings/{wid}/guests"):
+        asha.ok("PATCH", f"/api/weddings/{wid}/guests", json={"updates": [{"guestId": g["guestId"], "category": "Friends"}]})
+    assert left() == []
+
+
+def test_every_change_to_a_guest_asks_for_new_seats():
+    """The case that started this: change a guest, and the Guests page itself must say that seats are out of date."""
+    asha = sign_up()
+    wid, _, eid = new_wedding(asha)
+    asha.ok("POST", f"/api/events/{eid}/layout/apply-template", json={"template": "round_table", "guestCountHint": 45})
+    add = lambda name, **kw: asha.ok("POST", f"/api/weddings/{wid}/guests", json={"name": name, **kw})["guestId"]  # noqa: E731
+    change = lambda gid, **kw: asha.ok("PATCH", f"/api/guests/{gid}", json=kw)  # noqa: E731
+    answer = lambda gid, status: asha.ok("PUT", f"/api/events/{eid}/attendance", json={"updates": [{"guestId": gid, "attendingStatus": status}]})  # noqa: E731
+    plan_of = lambda: asha.ok("GET", f"/api/weddings/{wid}/overview")["events"][0]["plan"]  # noqa: E731
+    changes = lambda: {(c["name"], c["code"]) for c in plan_of()["changes"]}  # noqa: E731
+    table_of = lambda: {g: next(o["label"] for o in room["objects"] if s in {x["seatId"] for x in o["seats"]}) for room in [asha.ok("GET", f"/api/events/{eid}/layout")] for s, g in room["assignments"].items()}  # noqa: E731
+    sharma = [add(f"Sharma {i}", familyGroupId="s", familyGroupName="Sharma") for i in range(8)]
+    iyer = [add(f"Iyer {i}", familyGroupId="i", familyGroupName="Iyer") for i in range(7)]
+    mala, ravi, late = add("Mala"), add("Ravi"), add("Lata", attendingStatus="expected")
+    assert changes() == set(), "before the first plan there is nothing to rearrange"
+    plan(asha, eid)
+    assert changes() == set() and plan_of()["changeCount"] == 0
+    asha.ok("POST", f"/api/events/{eid}/publish")
+    assert not plan_of()["changedSincePublish"]
+
+    # Coming after all, not coming any more, and not sure any more
+    answer(late, "confirmed"), answer(ravi, "declined"), answer(mala, "expected")
+    assert changes() == {("Lata", "NO_CHAIR"), ("Ravi", "NOT_COMING"), ("Mala", "NO_REPLY")}
+    plan(asha, eid)
+    assert changes() == set() and late in table_of() and not {ravi, mala} & table_of().keys()
+    assert plan_of()["changedSincePublish"], "the couple still sees the old plan"
+    asha.ok("POST", f"/api/events/{eid}/publish")
+
+    # Moved to another family: only this person moves, although everyone else already has a seat
+    was = table_of()
+    assert was[sharma[0]] != was[iyer[0]]
+    change(sharma[7], phone="123", gender="female")
+    assert changes() == set(), "a phone number does not decide where someone sits"
+    change(sharma[7], familyGroupId="i", familyGroupName="Iyer")
+    assert changes() == {("Sharma 7", "NEW_NEEDS")}
+    result = plan(asha, eid)["result"]
+    assert [m["name"] for m in result["movedGuests"]] == ["Sharma 7"] and result["stillOpen"] == []
+    assert table_of()[sharma[7]] == was[iyer[0]] and changes() == set()
+
+    # Now needs a wheelchair-friendly chair, and two people who must not share a table any more
+    change(iyer[0], incompatibleGuestIds=[iyer[1]])
+    assert [c for _, c in changes()] == ["RULE"]
+    plan(asha, eid)
+    assert changes() == set() and table_of()[iyer[0]] != table_of()[iyer[1]]
+
+    # Friends who would like to sit together
+    change(late, preferredCompanionIds=[sharma[0]])
+    if changes():
+        plan(asha, eid)
+    assert table_of()[late] == table_of()[sharma[0]]
+
+    # "Leave them where they are" settles a wish, but never a missing chair
+    asha.ok("POST", f"/api/events/{eid}/publish")
+    change(sharma[1], familyGroupId="i", familyGroupName="Iyer"), answer(ravi, "confirmed")
+    assert changes() == {("Sharma 1", "NEW_NEEDS"), ("Ravi", "NO_CHAIR")}
+    assert [c["code"] for c in asha.ok("POST", f"/api/events/{eid}/keep-seats")["changes"]] == ["NO_CHAIR"]
+
+    # A corrected name or a new starting time also makes the published plan out of date
+    plan(asha, eid)
+    asha.ok("POST", f"/api/events/{eid}/publish")
+    change(ravi, name="Ravi Kumar")
+    assert plan_of()["changedSincePublish"] and changes() == set()
+    asha.ok("POST", f"/api/events/{eid}/publish")
+    asha.ok("PATCH", f"/api/events/{eid}", json={"startTime": "17:15"})
+    assert plan_of()["changedSincePublish"]
+
+
+def test_a_family_that_changes_its_own_reply_is_noticed():
+    asha = sign_up()
+    wid, _, eid = new_wedding(asha)
+    asha.ok("POST", f"/api/events/{eid}/layout/apply-template", json={"template": "round_table", "guestCountHint": 30})
+    token = asha.ok("GET", f"/api/weddings/{wid}/invitation")["token"]
+    guest = visitor()
+    edit = guest.ok("POST", f"/api/invite/{token}/rsvp", json=family("Mala", "Ravi", events=[eid]))["editToken"]
+    plan(asha, eid)
+    changes = lambda: {(c["name"], c["code"]) for c in asha.ok("GET", f"/api/events/{eid}/plan-status")["changes"]}  # noqa: E731
+    reply = guest.ok("GET", f"/api/reply/{edit}")["reply"]
+    reply["attendees"].append({"name": "Grandfather", "ageCategory": "elderly"})
+    guest.ok("PUT", f"/api/reply/{edit}", json=reply)
+    assert changes() == {("Grandfather", "NO_CHAIR")}
+    reply = guest.ok("GET", f"/api/reply/{edit}")["reply"]
+    reply.update(attending=False, eventIds=[])
+    guest.ok("PUT", f"/api/reply/{edit}", json=reply)
+    assert changes() == {("Mala", "NOT_COMING"), ("Ravi", "NOT_COMING")}
+
+
+def test_adding_a_restroom_later_moves_the_people_who_need_it():
+    asha = sign_up()
+    wid, _, eid = new_wedding(asha)
+    asha.ok("POST", f"/api/events/{eid}/layout/apply-template", json={"template": "round_table", "guestCountHint": 120})
+    token = asha.ok("GET", f"/api/weddings/{wid}/invitation")["token"]
+    reply = visitor().ok("POST", f"/api/invite/{token}/rsvp", json=family("Mala", events=[eid]))["editToken"]
+    mala = asha.ok("GET", f"/api/weddings/{wid}/guests")[0]["guestId"]
+    asha.ok("POST", f"/api/weddings/{wid}/guests/bulk", json={"guests": [{"name": f"G{i}"} for i in range(40)]})
+    asha.ok("PATCH", f"/api/guests/{mala}", json={"comfortPreferences": {"preferNearRestroom": True}})
+    plan(asha, eid)
+    status = lambda: asha.ok("GET", f"/api/events/{eid}/plan-status")  # noqa: E731
+    table_of = lambda room: next(o for o in room["objects"] for s in o["seats"] if room["assignments"].get(s["seatId"]) == mala)  # noqa: E731
+    rest = lambda x, y, **kw: {"objectId": "wc", "type": "restroom", "label": "Restroom", "x": x, "y": y, "width": 130, "height": 80, "capacity": 0, "seats": [], **kw}  # noqa: E731
+
+    def save(*pieces):
+        room = asha.ok("GET", f"/api/events/{eid}/layout")
+        return asha.ok("PUT", f"/api/events/{eid}/layout", json={"objects": [o for o in room["objects"] if o["type"] != "restroom"] + list(pieces), "assignments": room["assignments"], "baseVersion": room["version"]})
+
+    assert status()["changes"] == []
+    asha.ok("POST", f"/api/events/{eid}/publish")
+    room = asha.ok("GET", f"/api/events/{eid}/layout")
+    here, (w, h) = table_of(room), (room["canvasWidth"], room["canvasHeight"])
+    save(rest(w - 140 if here["x"] < w / 2 else 10, h - 90 if here["y"] < h / 2 else 10))  # in the opposite corner
+    now = status()
+    assert [(c["name"], c["code"]) for c in now["changes"]] == [("Mala", "NEW_NEEDS")] and "restroom" in now["changes"][0]["text"]
+    assert now["changedSincePublish"] and now["warnings"] == []
+    result = plan(asha, eid)["result"]
+    assert [m["name"] for m in result["movedGuests"]] == ["Mala"] and status()["changes"] == []
+    sheet = asha.ok("GET", f"/api/events/{eid}/plan")["restrooms"]
+    assert sheet[0]["label"] == "Restroom" and not sheet[0]["wheelchairFriendly"]
+    assert table_of(asha.ok("GET", f"/api/events/{eid}/layout"))["label"] in {o["label"] for o in room["objects"]} and len(sheet[0]["closest"]) == 4
+
+    # Editing her own reply keeps the organizer's note, and a wheelchair makes the app ask about the restroom
+    guest = visitor()
+    mine = guest.ok("GET", f"/api/reply/{reply}")["reply"]
+    mine["attendees"][0]["requiresAccessibleSeat"] = True
+    guest.ok("PUT", f"/api/reply/{reply}", json=mine)
+    me = next(g for g in asha.ok("GET", f"/api/weddings/{wid}/guests") if g["guestId"] == mala)
+    assert me["comfortPreferences"]["preferNearRestroom"]
+    assert "no restroom is marked as wheelchair-friendly" in status()["warnings"][0]
+    save(rest(10, h - 90, wheelchairFriendly=True))
+    assert status()["warnings"] == []
+
+
+def test_one_guest_can_answer_differently_for_each_event():
+    asha = sign_up()
+    wid, vid, reception = new_wedding(asha)
+    sangeet = asha.ok("POST", f"/api/weddings/{wid}/events", json={"name": "Sangeet", "date": "2027-01-19", "venueId": vid})["eventId"]
+    people = lambda: {r["event"]["name"]: r["people"]["confirmed"] for r in asha.ok("GET", f"/api/weddings/{wid}/overview")["events"]}  # noqa: E731
+    asha.ok("POST", f"/api/weddings/{wid}/guests", json={"name": "Mala", "attendingStatus": "confirmed", "answers": {sangeet: "declined"}})
+    assert people() == {"Reception": 1, "Sangeet": 0}
+    asha.ok("POST", f"/api/weddings/{wid}/guests/bulk", json={"guests": [{"name": "A"}, {"name": "B"}], "attendingStatus": "expected", "answers": {sangeet: "confirmed"}})
+    assert people() == {"Reception": 1, "Sangeet": 2}
+    asha.ok("POST", f"/api/weddings/{wid}/guests", 422, json={"name": "X", "answers": {"made-up": "confirmed"}})
+
+
+def test_more_guests_than_the_venue_holds_is_a_warning():
+    asha = sign_up()
+    wid, vid, eid = new_wedding(asha)
+    asha.ok("PATCH", f"/api/venues/{vid}", json={"seatingCapacity": 3})
+    asha.ok("POST", f"/api/weddings/{wid}/guests/bulk", json={"guests": [{"name": f"G{i}"} for i in range(4)]})
+    asha.ok("POST", f"/api/events/{eid}/layout/apply-template", json={"template": "round_table", "guestCountHint": 10})
+    plan(asha, eid)
+    status = asha.ok("GET", f"/api/events/{eid}/plan-status")
+    assert "Grand Hall holds 3" in status["warnings"][0] and status["canPublish"]
+
+
+def test_the_planner_remembers_what_matters_most():
+    asha = sign_up()
+    wid, _, eid = new_wedding(asha)
+    asha.ok("POST", f"/api/events/{eid}/layout/apply-template", json={"template": "round_table", "guestCountHint": 10})
+    asha.ok("POST", f"/api/weddings/{wid}/guests", json={"name": "Mala"})
+    plan(asha, eid, priorities={"familyTogether": "high"})
+    plan(asha, eid)  # from the Guests page, which does not ask
+    assert asha.ok("GET", f"/api/weddings/{wid}/events")[0]["priorities"]["familyTogether"] == "high"
 
 
 def test_reply_can_be_changed_with_its_private_link():
@@ -227,12 +399,17 @@ def test_every_management_route_needs_the_right_login():
 
 def test_accounts():
     asha = sign_up()
-    visitor().ok("POST", "/api/auth/register", 409, json={"name": "Copy", "username": asha.username.upper(), "password": "longenough"})
-    short = visitor().ok("POST", "/api/auth/register", 422, json={"name": "Copy", "username": "someone", "password": "short"})
-    assert "password" in short["detail"]
+    visitor().ok("POST", "/api/auth/register", 409, json={"fullName": "Copy", "email": asha.username.upper(), "password": GOOD})
+    for weak in ("short", "alllowercase-123", "NoNumbersHere!", "NoSymbols12345"):
+        assert "at least 12 characters" in visitor().ok("POST", "/api/auth/register", 422, json={"fullName": "Copy", "email": "someone@example.com", "password": weak})["detail"]
+    assert "valid email" in visitor().ok("POST", "/api/auth/register", 422, json={"fullName": "Copy", "email": "someone", "password": GOOD})["detail"]
+    # "Remember me" keeps you signed in for a month instead of twelve hours
+    day = visitor().ok("POST", "/api/auth/login", json={"email": asha.username.upper(), "password": GOOD, "rememberMe": False})
+    month = visitor().ok("POST", "/api/auth/login", json={"email": asha.username, "password": GOOD, "rememberMe": True})
+    assert day["expiresAt"] < time.time() + 13 * 3600 and month["expiresAt"] > time.time() + 29 * 86400
     for _ in range(10):
         visitor().ok("POST", "/api/auth/login", 401, json={"username": asha.username, "password": "wrong"})
-    visitor().ok("POST", "/api/auth/login", 429, json={"username": asha.username, "password": "correct horse"})
+    visitor().ok("POST", "/api/auth/login", 429, json={"username": asha.username, "password": GOOD})
     bad = visitor()
     bad.headers["Authorization"] = asha.headers["Authorization"][:-3] + "abc"
     bad.ok("GET", "/api/weddings", 401)
@@ -245,7 +422,90 @@ def test_accounts():
     couple.ok("GET", f"/api/weddings/{wid}")
     asha.ok("POST", f"/api/weddings/{wid}/couple-login", json={"username": name})
     couple.ok("GET", f"/api/weddings/{wid}", 401)
-    asha.ok("POST", f"/api/weddings/{wid}/couple-login", 409, json={"username": asha.username})
+    # A couple's login cannot take somebody's email, or another couple's username
+    asha.ok("POST", f"/api/weddings/{wid}/couple-login", 422, json={"username": "someone@example.com"})
+    second, _, _ = new_wedding(asha)
+    asha.ok("POST", f"/api/weddings/{second}/couple-login", 409, json={"username": name})
+
+
+@pytest.fixture
+def google(monkeypatch):
+    """Stands in for Google: whoever is in `person` comes back signed in."""
+    person = {"email": "", "email_verified": True, "name": "Real Owner"}
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "id")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "secret")
+    monkeypatch.setattr(outside, "_fetch", lambda url, form=None, token="": {"access_token": "t"} if form else person)
+    return person
+
+
+def back_from_google(status=(200,)):
+    home = "http://localhost:5173/auth/google/callback"
+    url = visitor().ok("GET", "/api/auth/google/start", params={"redirectUri": home})["authUrl"]
+    assert url.startswith("https://accounts.google.com/") and "secret" not in url
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    return visitor().ok("POST", "/api/auth/google/callback", status, json={"code": "c", "state": state})
+
+
+def test_google_sign_in(google):
+    google["email"] = f"New-{uuid.uuid4().hex[:6]}@Example.com"
+    first, again = back_from_google(), back_from_google()
+    assert first["user"] == again["user"] and first["user"]["username"] == google["email"].lower()
+    assert "Google" in visitor().ok("POST", "/api/auth/login", 400, json={"email": google["email"], "password": GOOD})["detail"]
+    google["email_verified"] = False
+    back_from_google(403)
+    # A changed or made-up note from Google is refused, and Google may only send people back to our own site
+    visitor().ok("POST", "/api/auth/google/callback", 400, json={"code": "c", "state": "made.up"})
+    visitor().ok("GET", "/api/auth/google/start", 422, params={"redirectUri": "https://evil.example/auth/google/callback"})
+    visitor().ok("GET", "/api/auth/google/start", 422, params={"redirectUri": "http://localhost:5173@evil.example/auth/google/callback"})
+
+
+def test_google_hands_an_account_to_its_real_owner(google):
+    stranger = sign_up("victim")  # somebody signs up with an address that is not theirs
+    google["email"] = stranger.username
+    owner = back_from_google()
+    assert owner["user"]["username"] == stranger.username
+    stranger.ok("GET", "/api/weddings", 401)
+    visitor().ok("POST", "/api/auth/login", 400, json={"email": stranger.username, "password": GOOD})
+
+
+def test_google_and_mail_are_optional():
+    assert visitor().ok("GET", "/api/auth/providers") == {"googleOAuthConfigured": False, "emailOtpConfigured": False}
+    visitor().ok("GET", "/api/auth/google/start", 503)
+    visitor().ok("POST", "/api/auth/forgot-password", 503, json={"email": "a@example.com"})
+
+
+def test_forgotten_password(monkeypatch):
+    for key in outside.MAIL_SETTINGS:
+        monkeypatch.setenv(key, "x")
+    sent, clock = [], [time.time()]
+    monkeypatch.setattr(outside, "send_mail", lambda to, subject, text: sent.append((to, re.search(r"\d{6}", text)[0])))
+    asha = sign_up()
+    ask = lambda status, email=asha.username: visitor().ok("POST", "/api/auth/forgot-password", status, json={"email": email})  # noqa: E731
+    reset = lambda status, code: visitor().ok("POST", "/api/auth/reset-password", status, json={"email": asha.username, "otp": code, "newPassword": "Brand-new-pass-8"})  # noqa: E731
+    # A stranger cannot find out who has an account, not even by asking twice
+    nobody = f"nobody-{uuid.uuid4().hex[:6]}@example.com"
+    assert ask(200, nobody) == ask(200) and len(sent) == 1
+    assert ask(429, nobody).keys() == ask(429).keys()
+    to, code = sent[0]
+    wrong = f"{(int(code) + 1) % 10**6:06d}"
+    assert to == asha.username
+    reset(400, wrong)
+    assert reset(200, code) == {"reset": True}
+    reset(400, code)  # works once
+    asha.ok("GET", "/api/weddings", 401)  # old sessions are signed out
+    visitor().ok("POST", "/api/auth/login", 401, json={"email": asha.username, "password": GOOD})
+    visitor().ok("POST", "/api/auth/login", json={"email": asha.username, "password": "Brand-new-pass-8"})
+    # Five wrong guesses use up a code, and an old code stops working
+    monkeypatch.setattr("app.routes.accounts.time.time", lambda: clock[0])
+    clock[0] += 61
+    ask(200)
+    for _ in range(5):
+        reset(400, f"{(int(sent[-1][1]) + 1) % 10**6:06d}")
+    reset(400, sent[-1][1])
+    clock[0] += 61
+    ask(200)
+    clock[0] += 601
+    reset(400, sent[-1][1])
 
 
 def test_shortage_is_explained_then_fixed_with_one_button():
@@ -375,3 +635,39 @@ def test_lambda_steps_match_the_local_run():
     workflow.step_handler({"jobId": job.jobId, "step": "fail", "error": {"Cause": j.dumps({"errorType": "PlanStopped", "errorMessage": str(stopped.value)})}}, None)
     view = asha.ok("GET", f"/api/jobs/{job.jobId}")
     assert view["status"] == "FAILED" and "room was changed" in view["error"]
+
+
+def test_reasons_and_rule_check_follow_the_saved_room():
+    asha = sign_up()
+    wid, _, eid = new_wedding(asha)
+    token = asha.ok("GET", f"/api/weddings/{wid}/invitation")["token"]
+    people = [{"name": "Kamala", "ageCategory": "elderly", "gender": "female", "requiresAccessibleSeat": True}, {"name": "Ravi", "gender": "male"}, {"name": "Diya", "ageCategory": "child"}]
+    guest = visitor()
+    receipt = guest.ok("POST", f"/api/invite/{token}/rsvp", json=family(*people, events=[eid]))
+    assert [a["gender"] for a in guest.ok("GET", f"/api/reply/{receipt['editToken']}")["reply"]["attendees"]] == ["female", "male", None]
+    # A guest cannot make themselves close family: the form has no such field, and it is ignored if sent
+    visitor().ok("POST", f"/api/invite/{token}/rsvp", json=family({"name": "Sly", "isCloseFamily": True}, events=[eid]))
+    guests = {g["name"]: g for g in asha.ok("GET", f"/api/weddings/{wid}/guests")}
+    assert not guests["Sly"]["isCloseFamily"]
+    gid = guests["Kamala"]["guestId"]
+    assert asha.ok("PATCH", f"/api/guests/{guests['Sly']['guestId']}", json={"isCloseFamily": True})["isCloseFamily"]
+
+    asha.ok("POST", f"/api/events/{eid}/layout/apply-template", json={"template": "round_table", "guestCountHint": 60})
+    before = asha.ok("GET", f"/api/events/{eid}/why/{gid}")
+    assert not before["seated"] and "no chair yet" in before["summary"]
+    assert plan(asha, eid)["status"] == "SUCCEEDED"
+    told = asha.ok("GET", f"/api/events/{eid}/why/{gid}")
+    assert told["seated"] and "Ravi" in told["summary"] and all(r["ok"] for r in told["reasons"])
+    rules = {r["rule"]: r for r in asha.ok("GET", f"/api/events/{eid}/rule-check")}
+    assert {2, 6, 7, 8, 10, 14} <= set(rules) and all(r["met"] == r["total"] for r in rules.values())
+
+    # Ravi is moved to another table by hand: both answers change with the saved room
+    room = asha.ok("GET", f"/api/events/{eid}/layout")
+    mine = next(o for o in room["objects"] if any(room["assignments"].get(s["seatId"]) == gid for s in o["seats"]))
+    other = next(s["seatId"] for o in room["objects"] if o is not mine for s in o["seats"] if s["seatId"] not in room["assignments"])
+    moved = {s: g for s, g in room["assignments"].items() if g != guests["Ravi"]["guestId"]} | {other: guests["Ravi"]["guestId"]}
+    asha.ok("PUT", f"/api/events/{eid}/layout", json={"assignments": moved, "baseVersion": room["version"]})
+    assert {r["rule"] for r in asha.ok("GET", f"/api/events/{eid}/why/{gid}")["reasons"] if not r["ok"]} == {7, 10}
+    missed = {r["rule"]: [m["name"] for m in r["missed"]] for r in asha.ok("GET", f"/api/events/{eid}/rule-check") if r["missed"]}
+    assert missed[7] == ["Kamala"] and missed[8] == ["Diya"]
+    asha.ok("GET", f"/api/events/{eid}/why/{gid[:-1]}x", 404)

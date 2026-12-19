@@ -29,7 +29,7 @@ def improve(p: Problem, start: COUNTS, seconds: float) -> Tuple[str, COUNTS]:
         g = p.groups[c]
         for t in T:
             top = min(size[c], p.cap[t], p.acc[t] if g.accessible else p.cap[t])
-            if g.only_table not in (-1, t):
+            if not p.may_sit(c, t):  # Rule: reserved chairs, and tables kept for certain guests
                 top = 0
             if top > 0:
                 n[c, t] = var(0, top, at(c, t), f"n{c}_{t}")
@@ -42,7 +42,7 @@ def improve(p: Problem, start: COUNTS, seconds: float) -> Tuple[str, COUNTS]:
         missing.append(miss)
         m.add(sum(get(c, t) for t in T) + miss == size[c])
         cost.append(MUST * miss)
-        cost += [p.seat_cost(p.groups[c], t) * n[c, t] for t in T if (c, t) in n and p.seat_cost(p.groups[c], t)]
+        cost += [p.comfort[c][t] * n[c, t] for t in T if (c, t) in n and p.comfort[c][t]]
 
     for t in T:
         load = sum(get(c, t) for c in C)
@@ -86,7 +86,29 @@ def improve(p: Problem, start: COUNTS, seconds: float) -> Tuple[str, COUNTS]:
         for t, was in p.was_at(c).items():
             stay = var(0, was, min(was, at(c, t)), f"stay{c}_{t}")
             m.add(stay <= get(c, t))
-            cost.append(p.weight["move"] * (was - stay))
+            cost.append(p.groups[c].keep * (was - stay))
+
+    for i, own in enumerate(p.own):
+        sides = p.sides(i) if own.rule.kind in ("apart", "together") else None
+        if not sides:
+            continue
+        here = lambda side, t: sum(get(c, t) for c in side)  # noqa: E731
+        if own.rule.kind == "apart":                                                     # Rule: each table belongs to one side
+            for t in T:
+                first = var(0, 1, int(any(at(c, t) for c in sides[0])), f"side{i}_{t}")
+                m.add(here(sides[0], t) <= p.cap[t] * first)
+                m.add(here(sides[1], t) <= p.cap[t] * (1 - first))
+        else:
+            shared, found = [], False
+            for t in T:
+                now = not found and all(any(at(c, t) for c in side) for side in sides)
+                found = found or now
+                v = var(0, 1, int(now), f"share{i}_{t}")
+                m.add(v <= here(sides[0], t))
+                m.add(v <= here(sides[1], t))
+                shared.append(v)
+            m.add(sum(shared) <= 1)
+            cost.append(p.weight["together"] * (1 - sum(shared)))
 
     for a, b in p.friends:
         both = []

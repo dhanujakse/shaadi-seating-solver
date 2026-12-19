@@ -17,6 +17,7 @@ __pycache__/
 backend/data/
 .env
 .env.*
+!.env.example
 *.log
 .DS_Store
 Thumbs.db

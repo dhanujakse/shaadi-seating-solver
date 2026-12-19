@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { api } from '../api';
 import { EventTabs, useEventRow, useWorkspace } from '../components/AppShell';
-import { Badge, Button, Card, Check, Input, Loading, Notice, PageTitle, TextArea } from '../components/ui';
+import { Badge, Button, Card, Check, Input, Loading, Notice, PageTitle, TextArea } from '../components/kit';
 import { useAction, useLoad } from '../lib';
 import type { ParkingConfig, Vehicles } from '../types';
 

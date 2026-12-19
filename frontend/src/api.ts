@@ -1,7 +1,8 @@
 /** Every call to the server. A failed call always throws ApiError with a sentence fit to show. */
 import type {
-  Answer, EventItem, FamilyReply, Guest, Job, Overview, ParkingAnalysis, ParkingConfig, Party, PlanResult, PlanSheet, PlanStatus, Priorities,
-  PublicEvent, PublicWedding, Receipt, Room, RoomObject, RoomVersion, Session, TemplateType, Venue, Wedding, Conflict, VehicleMode,
+  Answer, AuthUser, SignInWays, EventItem, FamilyReply, Guest, Job, Overview, ParkingAnalysis, ParkingConfig, Party, PlanResult, PlanSheet, PlanStatus, Priorities,
+  PublicEvent, PublicWedding, Receipt, Room, RoomObject, RoomVersion, Session, TemplateType, Venue, Wedding, Conflict, VehicleMode, RuleResult, WhyHere,
+  CheckedList, GuestDetails, SeatRule, TwicePair,
 } from './types';
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? '';
@@ -16,24 +17,27 @@ export class ApiError extends Error {
 // ── Who is signed in ──────────────────────────────────────────────────────────
 export function getSession(): Session | null {
   try {
-    return JSON.parse(localStorage.getItem(KEY) ?? 'null');
+    return JSON.parse(localStorage.getItem(KEY) ?? sessionStorage.getItem(KEY) ?? 'null');
   } catch {
     return null;
   }
 }
-export function setSession(session: Session | null): void {
-  if (session) localStorage.setItem(KEY, JSON.stringify(session));
-  else localStorage.removeItem(KEY);
+/** Without `remember`, the browser forgets the session when it is closed. */
+export function setSession(session: Session | null, remember = true): void {
+  localStorage.removeItem(KEY);
+  sessionStorage.removeItem(KEY);
+  if (session) (remember ? localStorage : sessionStorage).setItem(KEY, JSON.stringify(session));
 }
 
 async function send(method: string, path: string, body?: unknown, signedIn = true): Promise<Response> {
   const token = signedIn ? getSession()?.token : undefined;
+  const file = body instanceof Blob; // an uploaded guest list goes as it is, everything else as JSON
   let res: Response;
   try {
     res = await fetch(BASE + path, {
       method,
-      headers: { ...(body !== undefined && { 'Content-Type': 'application/json' }), ...(token && { Authorization: `Bearer ${token}` }) },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { ...(body !== undefined && { 'Content-Type': file ? 'application/octet-stream' : 'application/json' }), ...(token && { Authorization: `Bearer ${token}` }) },
+      body: body === undefined ? undefined : file ? body : JSON.stringify(body),
     });
   } catch {
     throw new ApiError('We cannot reach the server. Please check your internet connection and try again.', 0, 'OFFLINE');
@@ -41,8 +45,9 @@ async function send(method: string, path: string, body?: unknown, signedIn = tru
   if (res.ok) return res;
   const info = await res.json().catch(() => null);
   if (res.status === 401 && token) {
+    const page = getSession()?.user.role === 'couple' ? '/login' : '/signin';
     setSession(null);
-    window.location.assign('/login?expired=1');
+    window.location.assign(`${page}?expired=1`);
   }
   // Without a JSON body the answer came from a proxy, which means the server itself is not running
   throw new ApiError(info?.detail ?? 'The server is not answering. Please try again in a minute.', res.status, info?.code ?? 'SERVER');
@@ -57,15 +62,44 @@ async function open<T>(method: string, path: string, body?: unknown): Promise<T>
 
 const w = (id: string) => `/api/weddings/${id}`;
 const e = (id: string) => `/api/events/${id}`;
+type SignedIn = { user: AuthUser; token: string };
+const asUser = async (answer: Promise<Session>): Promise<SignedIn> => {
+  const { user, token } = await answer;
+  return { token, user: { ...user, isVerified: true } };
+};
+const GOOGLE_STATE = 'vivahsthan.google';
+let fromGoogle: { code: string; answer: Promise<SignedIn> } | null = null;
 type Changes<T> = { [K in keyof T]?: T[K] | null };
-export type GuestInput = Changes<Guest> & { attendingStatus?: Answer };
+export type Answers = Record<string, Answer>; // one answer for each event
+export type GuestInput = Changes<Guest> & { attendingStatus?: Answer; answers?: Answers; allowDuplicate?: boolean };
+const asPairs = (pairs: TwicePair[]) => ({ pairs: pairs.map((p) => ({ a: p.keep.guestId, b: p.drop.guestId })) });
 
 export const api = {
   // Accounts
-  register: (name: string, username: string, password: string) => open<Session>('POST', '/api/auth/register', { name, username, password }),
   login: (username: string, password: string) => open<Session>('POST', '/api/auth/login', { username, password }),
   demo: () => open<Session>('POST', '/api/auth/demo'),
   demoIsOn: async () => (await open<{ demo: boolean }>('GET', '/api/health')).demo,
+
+  // Organizer accounts, used by the sign-in pages
+  authProviders: () => open<SignInWays>('GET', '/api/auth/providers'),
+  authRegister: (data: { fullName: string; email: string; password: string; confirmPassword: string }) => asUser(open('POST', '/api/auth/register', data)),
+  authLogin: (data: { email: string; password: string; rememberMe: boolean }) => asUser(open('POST', '/api/auth/login', data)),
+  authForgotPassword: (data: { email: string }) => open<{ sent: boolean; resendCooldownSeconds: number }>('POST', '/api/auth/forgot-password', data),
+  authResendOtp: (data: { email: string; purpose: 'reset_password' }) => open<{ sent: boolean; resendCooldownSeconds: number }>('POST', '/api/auth/resend-otp', data),
+  authResetPassword: (data: { email: string; otp: string; newPassword: string; confirmPassword: string }) => open<{ reset: boolean }>('POST', '/api/auth/reset-password', data),
+  async authGoogleStart(redirectUri: string): Promise<{ authUrl: string }> {
+    const start = await open<{ authUrl: string }>('GET', `/api/auth/google/start?redirectUri=${encodeURIComponent(redirectUri)}`);
+    sessionStorage.setItem(GOOGLE_STATE, new URL(start.authUrl).searchParams.get('state') ?? '');
+    return start;
+  },
+  /** Only finishes a sign-in that began in this browser, so nobody can send you a link that signs you in as them. */
+  async authGoogleCallback(data: { code: string; state: string; rememberMe: boolean }): Promise<SignedIn> {
+    if (fromGoogle?.code === data.code) return fromGoogle.answer; // Google accepts a code once, and React may ask twice
+    if (sessionStorage.getItem(GOOGLE_STATE) !== data.state) throw new ApiError('Please start again with “Continue with Google”.', 400, 'GOOGLE_STATE');
+    sessionStorage.removeItem(GOOGLE_STATE);
+    fromGoogle = { code: data.code, answer: asUser(open('POST', '/api/auth/google/callback', data)) };
+    return fromGoogle.answer;
+  },
 
   // Weddings
   weddings: () => call<Wedding[]>('GET', '/api/weddings'),
@@ -89,7 +123,17 @@ export const api = {
   // Guests
   guests: (id: string) => call<Guest[]>('GET', `${w(id)}/guests`),
   createGuest: (id: string, data: GuestInput) => call<Guest>('POST', `${w(id)}/guests`, data),
-  importGuests: (id: string, guests: GuestInput[], attendingStatus: Answer) => call<Guest[]>('POST', `${w(id)}/guests/bulk`, { guests, attendingStatus }),
+  importGuests: (id: string, guests: GuestInput[], attendingStatus: Answer, answers: Answers) => call<{ added: number; already: number; changed: number }>('POST', `${w(id)}/guests/bulk`, { guests, attendingStatus, answers }),
+  checkList: (id: string, file: File) => call<CheckedList>('POST', `${w(id)}/guests/check-file`, file),
+  async emptyList(id: string, kind: 'xlsx' | 'csv'): Promise<void> {
+    const url = URL.createObjectURL(await (await send('GET', `${w(id)}/guests/empty-file?kind=${kind}`)).blob());
+    saveAs(url, `Guest list.${kind}`);
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  },
+  tellAbout: (id: string, updates: GuestDetails[]) => call<Guest[]>('PATCH', `${w(id)}/guests`, { updates }),
+  listedTwice: (id: string) => call<TwicePair[]>('GET', `${w(id)}/duplicates`),
+  samePerson: (id: string, pairs: TwicePair[]) => call<TwicePair[]>('POST', `${w(id)}/duplicates/join`, asPairs(pairs)),
+  differentPeople: (id: string, pairs: TwicePair[]) => call<TwicePair[]>('POST', `${w(id)}/duplicates/different`, asPairs(pairs)),
   updateGuest: (id: string, data: GuestInput) => call<Guest>('PATCH', `/api/guests/${id}`, data),
   deleteGuest: (id: string) => call('DELETE', `/api/guests/${id}`),
   setAnswers: (eventId: string, guestIds: string[], attendingStatus: Answer) =>
@@ -103,6 +147,7 @@ export const api = {
   changeInvitation: (id: string, action: 'open' | 'close' | 'replace') => call<{ token: string; open: boolean }>('POST', `${w(id)}/invitation/${action}`),
 
   // Seating
+  saveRules: (id: string, priorities: Priorities, rules: SeatRule[]) => call<EventItem>('PUT', `${e(id)}/rules`, { priorities, rules }),
   room: (id: string) => call<Room>('GET', `${e(id)}/layout`),
   saveRoom: (id: string, data: { objects?: RoomObject[]; assignments?: Record<string, string>; baseVersion: number }) => call<Room>('PUT', `${e(id)}/layout`, data),
   applyTemplate: (id: string, template: TemplateType, guestCountHint: number, seatsPerTable: number) =>
@@ -113,11 +158,14 @@ export const api = {
   checkMove: (id: string, guestId: string, assignments: Record<string, string>) =>
     call<{ valid: boolean; conflicts: Conflict[] }>('POST', `${e(id)}/layout/validate-move`, { guestId, assignments }),
   planStatus: (id: string) => call<PlanStatus>('GET', `${e(id)}/plan-status`),
+  keepSeats: (id: string) => call<PlanStatus>('POST', `${e(id)}/keep-seats`),
+  why: (id: string, guestId: string) => call<WhyHere>('GET', `${e(id)}/why/${guestId}`),
+  ruleCheck: (id: string) => call<RuleResult[]>('GET', `${e(id)}/rule-check`),
   publish: (id: string) => call<EventItem>('POST', `${e(id)}/publish`),
   planSheet: (id: string, published: boolean) => call<PlanSheet>('GET', `${e(id)}/plan?published=${published}`),
 
-  /** Starts the planner, then asks for progress until it is finished. */
-  async makePlan(id: string, preserveExisting: boolean, priorities: Priorities, onStep: (step: string) => void): Promise<PlanResult> {
+  /** Starts the planner, then asks for progress until it is finished. Without priorities, the ones chosen last time count. */
+  async makePlan(id: string, preserveExisting: boolean, priorities: Priorities | undefined, onStep: (step: string) => void): Promise<PlanResult> {
     let job = await call<Job>('POST', `${e(id)}/optimize`, { preserveExisting, priorities });
     while (job.status === 'QUEUED' || job.status === 'RUNNING') {
       onStep(job.step);

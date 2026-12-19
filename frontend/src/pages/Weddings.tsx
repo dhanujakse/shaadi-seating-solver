@@ -3,8 +3,9 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ChevronRight, Plus } from 'lucide-react';
 import { api, getSession } from '../api';
 import { Logo, SignOut } from '../components/AppShell';
-import { Button, Empty, Input, Loading, Modal, Notice, PageTitle } from '../components/ui';
-import { niceDays, useAction, useLoad } from '../lib';
+import { Button, Choice, Empty, Input, Loading, Modal, Notice, PageTitle } from '../components/kit';
+import { SOURCES, SOURCE_HINT, niceDays, useAction, useLoad } from '../lib';
+import type { GuestSource } from '../types';
 
 export default function Weddings() {
   const navigate = useNavigate();
@@ -14,9 +15,10 @@ export default function Weddings() {
   const [couple, setCouple] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const [source, setSource] = useState<GuestSource>('ask');
 
   const create = () => run('create', async () => {
-    const w = await api.createWedding({ name: `${couple.trim()} wedding`, coupleOrFamilyNames: couple.trim(), startDate: from, endDate: to || from, organizerName: getSession()!.user.name });
+    const w = await api.createWedding({ name: `${couple.trim()} wedding`, coupleOrFamilyNames: couple.trim(), startDate: from, endDate: to || from, organizerName: getSession()!.user.name, guestSource: source });
     navigate(`/app/weddings/${w.weddingId}`);
   });
   const sample = () => run('sample', async () => navigate(`/app/weddings/${(await api.createSample()).weddingId}`));
@@ -52,6 +54,10 @@ export default function Weddings() {
           <div className="grid gap-4 sm:grid-cols-2">
             <Input label="First day" type="date" required value={from} onChange={(e) => { setFrom(e.target.value); if (to && to < e.target.value) setTo(e.target.value); }} />
             <Input label="Last day" type="date" min={from} value={to} onChange={(e) => setTo(e.target.value)} hint="Leave empty for a one-day wedding" />
+          </div>
+          <div>
+            <Choice label="How will you know who is coming?" value={source} options={SOURCES} onChange={setSource} />
+            <p className="mt-2 text-sm text-[#5C6860]">{SOURCE_HINT[source]} You can change this later.</p>
           </div>
           <Button type="submit" size="lg" className="w-full" busy={busy === 'create'}>Add wedding</Button>
         </form>

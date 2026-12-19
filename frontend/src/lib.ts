@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from './api';
-import { useTalk } from './components/ui';
-import type { Answer } from './types';
+import { useTalk } from './components/kit';
+import type { Answer, GuestSource } from './types';
 
 export const messageOf = (err: unknown) => (err instanceof ApiError ? err.message : 'Something went wrong. Please try again.');
 
@@ -64,6 +64,10 @@ export const count = (n: number, one: string, many = `${one}s`) => `${n.toLocale
 /** The three answers people understand. Older records may hold finer statuses, which all mean "no reply yet". */
 export const ANSWERS = { confirmed: 'Coming', expected: 'No reply yet', declined: 'Not coming' } as const;
 export const simpleAnswer = (a: Answer | undefined): keyof typeof ANSWERS => (a === 'confirmed' || a === 'declined' ? a : 'expected');
+export const GENDERS = { adult: { female: 'Woman', male: 'Man' }, elderly: { female: 'Senior woman', male: 'Senior man' }, child: { female: 'Girl', male: 'Boy' } } as const;
+/** How an organizer gets to know who is coming. */
+export const SOURCES = [{ value: 'ask' as GuestSource, label: 'Ask guests with a QR code' }, { value: 'list' as GuestSource, label: 'I have my own list' }];
+export const SOURCE_HINT = { ask: 'You share one QR code. Families say for themselves who is coming.', list: 'You upload your list. Nobody is asked to reply, and everyone on it gets a seat.' } as const;
 export const AGES = { adult: 'Adult', elderly: 'Senior', child: 'Child' } as const;
 
 export async function copyText(text: string): Promise<void> {

@@ -4,7 +4,7 @@ import { Armchair, CalendarDays, Car, Home, LogOut, MailOpen, Settings, Users } 
 import { api, getSession, setSession } from '../api';
 import { niceDate, useLoad } from '../lib';
 import type { EventRow, Overview } from '../types';
-import { Button, Loading, Notice } from './ui';
+import { Button, Loading, Notice } from './kit';
 
 interface Workspace { overview: Overview; isCouple: boolean; reload: () => Promise<void> }
 export const useWorkspace = () => useOutletContext<Workspace>();
@@ -25,6 +25,10 @@ export function SignOut() {
   return <Button variant="ghost" size="sm" onClick={() => { setSession(null); navigate('/'); }}><LogOut className="h-4 w-4" aria-hidden /><span className="max-sm:sr-only">Sign out</span></Button>;
 }
 
+/** Does anybody need another seat, in this event or in any? */
+const seatsNeedWork = (rows: EventRow[], eventId?: string) => rows.some((r) => (!eventId || r.event.eventId === eventId) && (r.plan?.changeCount ?? 0) > 0);
+const Dot = () => <span className="blink-dot mr-1.5 inline-block h-2.5 w-2.5 rounded-full bg-[#B3541E] align-middle"><span className="sr-only">Seats need to change: </span></span>;
+
 /** Lets the organizer switch events on pages that show one event at a time. */
 export function EventTabs({ page }: { page: string }) {
   const { overview } = useWorkspace();
@@ -34,7 +38,7 @@ export function EventTabs({ page }: { page: string }) {
     <nav aria-label="Choose an event" className="no-print mb-5 flex gap-2 overflow-x-auto pb-1">
       {overview.events.map(({ event }) => (
         <NavLink key={event.eventId} to={`${base}/${event.eventId}/${page}`} className={({ isActive }) => `rounded-xl border px-4 py-2 text-base whitespace-nowrap ${isActive ? 'border-[#193B2D] bg-[#193B2D] text-white' : 'border-[#CFC7B2] bg-white hover:bg-[#F2ECE0]'}`}>
-          {event.name} <span className="text-sm opacity-75">{niceDate(event.date, false)}</span>
+          {seatsNeedWork(overview.events, event.eventId) && <Dot />}{event.name} <span className="text-sm opacity-75">{niceDate(event.date, false)}</span>
         </NavLink>
       ))}
     </nav>
@@ -49,14 +53,22 @@ export default function AppShell() {
   const base = `/app/weddings/${weddingId}`;
   const last = useRef(eventId); // coming back to Seating or Parking opens the event you were working on
   useEffect(() => { if (eventId) last.current = eventId; }, [eventId]);
+  // Guests answer from their phones while this page is open, so look again now and then
+  useEffect(() => {
+    const look = () => { if (document.visibilityState === 'visible') void reload(); };
+    const timer = setInterval(look, 60_000);
+    document.addEventListener('visibilitychange', look);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', look); };
+  }, [reload]);
+  const work = !isCouple && !!data && seatsNeedWork(data.events);
   const current = data?.events.find((r) => r.event.eventId === (eventId ?? last.current)) ?? data?.events[0];
   const forEvent = (page: string) => (current ? `${base}/events/${current.event.eventId}/${page}` : `${base}/events`);
   const links = [
     { to: base, label: 'Home', icon: Home, on: pathname === base },
     ...(isCouple ? [] : [{ to: `${base}/events`, label: 'Events', icon: CalendarDays, on: pathname === `${base}/events` }]),
-    { to: `${base}/invitation`, label: 'Invitation', icon: MailOpen, on: pathname.endsWith('/invitation') },
+    ...(data?.wedding.guestSource === 'list' ? [] : [{ to: `${base}/invitation`, label: 'Invitation', icon: MailOpen, on: pathname.endsWith('/invitation') }]),
     ...(isCouple ? [] : [
-      { to: `${base}/guests`, label: 'Guests', icon: Users, on: pathname.endsWith('/guests') },
+      { to: `${base}/guests`, label: 'Guests', icon: Users, on: pathname.includes('/guests') },
       { to: forEvent('seating'), label: 'Seating', icon: Armchair, on: pathname.endsWith('/seating') || pathname.endsWith('/plan') },
     ]),
     { to: forEvent('parking'), label: 'Parking', icon: Car, on: pathname.endsWith('/parking') },
@@ -80,7 +92,7 @@ export default function AppShell() {
         <nav aria-label="Main" className="space-y-1 px-3 py-3">
           {links.map(({ to, label, icon: Icon, on }) => (
             <Link key={label} to={to} aria-current={on ? 'page' : undefined} className={`flex items-center gap-3 rounded-xl px-4 py-3 text-base font-medium ${on ? 'bg-[#193B2D] text-white' : 'text-[#36463D] hover:bg-[#E9F0E6]'}`}>
-              <Icon className="h-5 w-5" aria-hidden />{label}
+              <Icon className="h-5 w-5" aria-hidden />{label}{work && label === 'Seating' && <span className="ml-auto"><Dot /></span>}
             </Link>
           ))}
         </nav>
@@ -89,7 +101,7 @@ export default function AppShell() {
       <nav aria-label="Main" className="no-print fixed inset-x-0 bottom-0 z-40 flex border-t border-[#DFD9C9] bg-[#FBF8F1] pb-[env(safe-area-inset-bottom)] lg:hidden">
         {links.map(({ to, label, icon: Icon, on }) => (
           <Link key={label} to={to} aria-current={on ? 'page' : undefined} className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 py-2 text-xs font-medium ${on ? 'text-[#193B2D]' : 'text-[#5C6860]'}`}>
-            <span className={`rounded-full px-3 py-1 ${on ? 'bg-[#DCE5D9]' : ''}`}><Icon className="h-5 w-5" aria-hidden /></span>{label}
+            <span className={`rounded-full px-3 py-1 ${on ? 'bg-[#DCE5D9]' : ''}`}><Icon className="h-5 w-5" aria-hidden /></span><span>{work && label === 'Seating' && <Dot />}{label}</span>
           </Link>
         ))}
       </nav>

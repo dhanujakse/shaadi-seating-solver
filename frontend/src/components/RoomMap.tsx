@@ -1,16 +1,17 @@
-import React, { memo, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
-import { clothesOf, door, hash, seatPoint, WARM } from '../room';
+import { COUPLE, familyOf, kindOf, lookOf, seatPoint, stageOf, WARM } from '../room';
 import type { Guest, Room, RoomObject } from '../types';
+import type { Focus, Point, Walk, Walks } from '../walks';
+import { Figure } from './Character';
 
-const SKIN = ['#F3CFB6', '#E5B490', '#C98F68', '#9D6744', '#7A4D31'];
 const PLAIN_FILL: Partial<Record<RoomObject['type'], string>> = {
-  stage: '#F1E3C6', mandap_or_focal: '#F1E3C6', entrance: '#DCEAE0', exit: '#DCEAE0', aisle: '#F5E7E3', buffet: '#F8E6CF', heater: '#F6D59D',
+  stage: '#F1E3C6', mandap_or_focal: '#F1E3C6', entrance: '#DCEAE0', exit: '#DCEAE0', aisle: '#F5E7E3', buffet: '#F8E6CF', heater: '#F6D59D', restroom: '#D5E1F3',
   comfort_zone: '#E4EFE7', parking_zone: '#E3E7EE',
 };
 
-const Piece = memo(function Piece({ o, taken, selected, seatId, editing, unit, onPick, onSeat, onMove }: {
-  o: RoomObject; taken: string; selected: boolean; seatId: string | null; editing: boolean; unit: () => number;
+const Piece = memo(function Piece({ o, taken, selected, seatId, editing, choosing, unit, onPick, onSeat, onMove }: {
+  o: RoomObject; taken: string; selected: boolean; seatId: string | null; editing: boolean; choosing: boolean; unit: () => number;
   onPick: (id: string) => void; onSeat: (seatId: string, objectId: string) => void; onMove: (id: string, x: number, y: number) => void;
 }) {
   const [shift, setShift] = useState<{ x: number; y: number } | null>(null);
@@ -59,12 +60,20 @@ const Piece = memo(function Piece({ o, taken, selected, seatId, editing, unit, o
           {o.label}
         </text>
       )}
+      {o.type === 'restroom' && (
+        <g transform={`translate(${o.width / 2} ${o.height / 2 - 20})`} pointerEvents="none">
+          <rect x={-17} y={-11} width={34} height={20} rx={5} fill="#2F4F8F" /><text y={4} textAnchor="middle" fontSize={13} fontWeight={700} fill="#fff">WC</text>
+          {o.wheelchairFriendly && <text y={43} textAnchor="middle" fontSize={17} fill="#2F4F8F">♿︎</text>}
+          <title>{`${o.label}${o.wheelchairFriendly ? ', wheelchair-friendly' : ''}`}</title>
+        </g>
+      )}
       {isTable && !['chair', 'sofa', 'armchair'].includes(o.type) && (
         <text x={o.width / 2} y={o.height / 2 + 13} textAnchor="middle" fontSize={11} fill="#4D5A52" pointerEvents="none">{seated} of {o.seats.length}</text>
       )}
       {o.seats.map((s) => (
-        <g key={s.seatId} data-seat={s.seatId} transform={`translate(${s.relX} ${s.relY})`} style={{ cursor: 'pointer' }} onClick={() => onSeat(s.seatId, o.objectId)}>
+        <g key={s.seatId} data-seat={s.seatId} data-empty={!full.has(s.seatId) || undefined} transform={`translate(${s.relX} ${s.relY})`} style={{ cursor: 'pointer' }} onClick={() => onSeat(s.seatId, o.objectId)}>
           <circle r={14} fill="transparent" />
+          {choosing && !full.has(s.seatId) && <circle r={15} fill="#3E7B5C" fillOpacity={0.28} />}
           <circle r={10.5} fill={s.isAccessible ? '#E4E9FB' : '#fff'} stroke={seatId === s.seatId ? '#9F7B38' : s.isAccessible ? '#4357A8' : s.reservedForGuestId ? '#C6A66A' : '#A9A491'} strokeWidth={seatId === s.seatId ? 4 : 1.3} />
           {s.isAccessible && <text y={4} textAnchor="middle" fontSize={11} fill="#4357A8">♿︎</text>}
           <title>{`${s.label}${s.isAccessible ? ', wheelchair-friendly' : ''}${s.reservedForGuestId ? ', reserved' : ''}`}</title>
@@ -74,34 +83,44 @@ const Piece = memo(function Piece({ o, taken, selected, seatId, editing, unit, o
   );
 });
 
-const Person = memo(function Person({ guest, x, y, from, selected, table, onPick }: {
-  guest: Guest; x: number; y: number; from: string | null; selected: boolean; table: string; onPick: (guestId: string) => void;
+const Person = memo(function Person({ guest, host, x, y, label, walk, startedAt, state, table, onPick }: {
+  guest: Guest; host: boolean; x: number; y: number; label: { x: number; y: number; side: 'start' | 'middle' | 'end'; size: number } | null;
+  walk: Walk | undefined; startedAt: number; state: 'plain' | 'selected' | 'family' | 'faded'; table: string; onPick: (guestId: string) => void;
 }) {
-  const h = hash(guest.guestId);
-  const size = guest.ageCategory === 'child' ? 0.8 : 1;
+  const ref = useRef<SVGGElement>(null);
+  const [walking, setWalking] = useState(false);
+  const look = useMemo(() => lookOf(guest, host), [guest, host]);
+
+  useLayoutEffect(() => {
+    if (!walk || !ref.current) return;
+    const delay = walk.delay - (performance.now() - startedAt);
+    if (delay + walk.duration <= 0) return;
+    setWalking(true);
+    const steps = walk.points.map((p, i) => ({ transform: `translate(${p.x}px, ${p.y}px)`, offset: walk.at[i] }));
+    const path = ref.current.animate(steps, { duration: walk.duration, delay, fill: 'backwards' });
+    const appear = ref.current.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 250, delay, fill: 'backwards' });
+    path.onfinish = () => setWalking(false);
+    return () => { path.cancel(); appear.cancel(); setWalking(false); };
+  }, [walk, startedAt]);
+
   return (
-    <g
-      className={`person ${from ? 'person-arriving' : ''}`}
-      style={{ transform: `translate(${x}px, ${y}px)`, cursor: 'pointer', ['--door' as string]: from ?? undefined }}
-      data-person={guest.name}
-      onClick={() => onPick(guest.guestId)}
-    >
-      <title>{`${guest.name}${guest.familyGroupName ? `, ${guest.familyGroupName}` : ''} (${table})`}</title>
-      {selected && <circle r={18} fill="#C6A66A" fillOpacity={0.35} stroke="#9F7B38" strokeWidth={3} />}
-      <g transform={`scale(${size})`}>
-        <path d="M-9 9a9 8.5 0 0 1 18 0z" fill={clothesOf(guest.familyGroupId ?? guest.familyGroupName ?? guest.guestId)} />
-        <circle cy={-4} r={5.6} fill={SKIN[h % SKIN.length]} />
-        <path d="M-5.8 -4a5.8 5.8 0 0 1 11.6 0z" fill={guest.ageCategory === 'elderly' ? '#A3A5A8' : ['#1F1B18', '#382B24', '#4B3A2E'][h % 3]} />
-      </g>
+    <g ref={ref} className="person" style={{ transform: `translate(${x}px, ${y}px)`, cursor: 'pointer', opacity: state === 'faded' ? 0.18 : 1 }}
+      data-person={guest.name} data-id={guest.guestId} data-kind={kindOf(guest)} data-state={state} data-walking={walking || undefined} onClick={() => onPick(guest.guestId)}>
+      <title>{`${guest.name}, ${kindOf(guest)}${guest.familyGroupName ? `, ${guest.familyGroupName}` : ''} (${table})`}</title>
+      {(state === 'selected' || state === 'family') && <circle r={state === 'selected' ? 19 : 16} cy={-3} fill="#F3D98F" fillOpacity={0.75} stroke="#9F7B38" strokeWidth={state === 'selected' ? 3.5 : 1.5} />}
+      <Figure look={look} walking={walking} />
+      {label && !walking && <text x={label.x} y={label.y} textAnchor={label.side} fontSize={label.size} fontWeight={700} fill="#10291F" stroke="#FBF8F1" strokeWidth={label.size / 3.5} paintOrder="stroke" pointerEvents="none">{guest.name.split(' ')[0]}</text>}
     </g>
   );
 });
 
-export default function RoomMap({ room, guests, editing, animate, selectedPiece, selectedSeat, selectedGuest, onPickPiece, onPickSeat, onPickGuest, onMovePiece, onDropGuest }: {
-  room: Room; guests: Map<string, Guest>; editing: boolean; animate: boolean; selectedPiece: string | null; selectedSeat: string | null; selectedGuest: string | null;
+export default function RoomMap({ room, guests, hosts, editing, choosing, walks, focus, way, selectedPiece, selectedSeat, selectedGuest, onPickPiece, onPickSeat, onPickGuest, onMovePiece, onDropGuest }: {
+  room: Room; guests: Map<string, Guest>; hosts: Set<string>; editing: boolean; choosing: boolean; walks: Walks | null; focus: Focus | null; way: Point[] | null;
+  selectedPiece: string | null; selectedSeat: string | null; selectedGuest: string | null;
   onPickPiece: (id: string | null) => void; onPickSeat: (seatId: string, objectId: string) => void; onPickGuest: (guestId: string) => void;
   onMovePiece: (id: string, x: number, y: number) => void; onDropGuest: (guestId: string, seatId: string) => void;
 }) {
+  const box = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
   const [zoom, setZoom] = useState(1);
   const unit = useRef(() => room.canvasWidth);
@@ -109,23 +128,70 @@ export default function RoomMap({ room, guests, editing, animate, selectedPiece,
   const unitNow = useRef(() => unit.current()).current;
 
   const { people, sorted } = useMemo(() => {
-    const spots: { guest: Guest; x: number; y: number; table: string }[] = [];
+    const spots: { guest: Guest; x: number; y: number; table: string; side: { x: number; y: number; side: 'start' | 'middle' | 'end' } }[] = [];
     for (const o of room.objects) {
-      for (const s of o.seats) {
+      o.seats.forEach((s, i) => {
         const guest = guests.get(room.assignments[s.seatId]);
-        if (guest) spots.push({ guest, table: o.label, ...seatPoint(o, s) });
-      }
+        if (!guest) return;
+        // Names go on the outside of the table; in a row they take turns above and below
+        const [dx, dy] = [s.relX - o.width / 2, s.relY - o.height / 2];
+        const row = !o.type.endsWith('_table');
+        const side = row || Math.abs(dx) < o.width * 0.12 || o.type === 'rect_table'
+          ? { x: 0, y: (row ? i % 2 === 0 : dy < 0) ? -24 : 26, side: 'middle' as const }
+          : { x: dx > 0 ? 18 : -18, y: dy * 0.12, side: dx > 0 ? ('start' as const) : ('end' as const) };
+        spots.push({ guest, table: o.label, side, ...seatPoint(o, s) });
+      });
     }
-    spots.sort((a, b) => a.guest.guestId.localeCompare(b.guest.guestId)); // a steady order lets moves glide
+    spots.sort((a, b) => a.y - b.y || a.guest.guestId.localeCompare(b.guest.guestId)); // people in front cover those behind
     const layer = (o: RoomObject) => (['comfort_zone', 'parking_zone'].includes(o.type) ? 0 : o.type === 'aisle' ? 1 : 2);
     return { people: spots, sorted: [...room.objects].sort((a, b) => layer(a) - layer(b)) };
   }, [room, guests]);
-  const d = door(room);
-  const from = animate && people.length <= 200 ? `translate(${d.x}px, ${d.y}px)` : null;
+  const family = selectedGuest && guests.has(selectedGuest) ? familyOf(guests.get(selectedGuest)!) : null;
+  const stage = stageOf(room);
+
+  const [target, setTarget] = useState<{ x: number; y: number } | null>(null);
+  // On a phone a whole hall would be too small to tap, so start closer, at the entrance
+  useLayoutEffect(() => {
+    const width = box.current?.clientWidth ?? 0;
+    if (!width || width > 600) return;
+    const z = Math.min(5, (0.62 * room.canvasWidth) / width);
+    if (z <= 1) return;
+    setZoom(z);
+    setTarget({ x: room.canvasWidth / 2, y: room.canvasHeight });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Come closer to the people who were looked up
+  useEffect(() => {
+    const spots = focus ? people.filter((p) => focus.who.has(p.guest.guestId)) : [];
+    if (!spots.length) return;
+    const width = box.current?.clientWidth || 800;
+    setZoom(Math.min(5, Math.max(1, (1.25 * room.canvasWidth) / width)));
+    setTarget({ x: spots.reduce((n, p) => n + p.x, 0) / spots.length, y: spots.reduce((n, p) => n + p.y, 0) / spots.length });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.n]);
+  // Show the whole way to the restroom
+  useEffect(() => {
+    if (!way) return;
+    const [xs, ys] = [way.map((p) => p.x), way.map((p) => p.y)];
+    const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const shape = (box.current?.clientHeight || 1) / (box.current?.clientWidth || 1);
+    setZoom((z) => Math.max(1, Math.min(z, room.canvasWidth / (right - left + 160), (shape * room.canvasWidth) / (bottom - top + 160))));
+    setTarget({ x: (left + right) / 2, y: (top + bottom) / 2 });
+    if (window.innerWidth < 1024) box.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [way]);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || !target || !svg.current) return;
+    const k = svg.current.getBoundingClientRect().width / room.canvasWidth;
+    el.scrollTo({ left: target.x * k - el.clientWidth / 2, top: target.y * k - el.clientHeight / 2, behavior: 'smooth' });
+    setTarget(null);
+  }, [target, zoom, room.canvasWidth]);
+  const letter = Math.min(22, Math.max(11, (12.5 * room.canvasWidth) / ((box.current?.clientWidth || 800) * zoom))); // names stay readable when zoomed out
 
   return (
-    <div className="relative">
-      <div className="max-h-[75dvh] overflow-auto rounded-2xl border border-[#DFD9C9] bg-[#F2ECE0]">
+    <div className="relative max-sm:flex max-sm:flex-col-reverse max-sm:gap-2">
+      <div ref={box} className="scroll-mt-20 max-h-[75dvh] overflow-auto rounded-2xl border border-[#DFD9C9] bg-[#F2ECE0]">
         <svg
           ref={svg}
           viewBox={`0 0 ${room.canvasWidth} ${room.canvasHeight}`}
@@ -136,7 +202,8 @@ export default function RoomMap({ room, guests, editing, animate, selectedPiece,
           onDrop={(e) => {
             e.preventDefault();
             const target = e.target as Element;
-            const seat = target.closest('[data-seat]')?.getAttribute('data-seat');
+            const sitting = target.closest('[data-id]')?.getAttribute('data-id'); // dropped on a person: they change places
+            const seat = target.closest('[data-seat]')?.getAttribute('data-seat') ?? Object.keys(room.assignments).find((s) => room.assignments[s] === sitting);
             const id = e.dataTransfer.getData('text/plain');
             if (seat && guests.has(id)) onDropGuest(id, seat);
           }}
@@ -145,15 +212,27 @@ export default function RoomMap({ room, guests, editing, animate, selectedPiece,
           {sorted.map((o) => (
             <Piece
               key={o.objectId} o={o} taken={o.seats.filter((s) => room.assignments[s.seatId]).map((s) => s.seatId).join(' ')} selected={selectedPiece === o.objectId}
-              seatId={o.seats.some((s) => s.seatId === selectedSeat) ? selectedSeat : null} editing={editing} unit={unitNow} onPick={onPickPiece} onSeat={onPickSeat} onMove={onMovePiece}
+              seatId={o.seats.some((s) => s.seatId === selectedSeat) ? selectedSeat : null} editing={editing} choosing={choosing} unit={unitNow} onPick={onPickPiece} onSeat={onPickSeat} onMove={onMovePiece}
             />
           ))}
-          {!editing && people.map((p) => (
-            <Person key={p.guest.guestId} guest={p.guest} x={p.x} y={p.y} table={p.table} from={from} selected={selectedGuest === p.guest.guestId} onPick={onPickGuest} />
-          ))}
+          {!editing && stage && COUPLE.map((look, i) => <g key={look.clothes} transform={`translate(${stage.x + (i ? 92 : -92)} ${stage.y + 4}) scale(1.35)`} pointerEvents="none"><Figure look={look} /></g>)}
+          {!editing && people.map((p) => {
+            const id = p.guest.guestId;
+            const mine = family !== null && familyOf(p.guest) === family;
+            return (
+              <Person key={id} guest={p.guest} host={hosts.has(familyOf(p.guest))} x={p.x} y={p.y} table={p.table} walk={walks?.by.get(id)} startedAt={walks?.startedAt ?? 0} onPick={onPickGuest}
+                state={selectedGuest === id ? 'selected' : mine ? 'family' : family && !choosing ? 'faded' : 'plain'} label={mine ? { ...p.side, size: letter } : null} />
+            );
+          })}
+          {!editing && way && (
+            <g data-way pointerEvents="none" fill="none" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points={way.map((p) => `${p.x},${p.y}`).join(' ')} stroke="#fff" strokeWidth={9} />
+              <polyline className="way" points={way.map((p) => `${p.x},${p.y}`).join(' ')} stroke="#2F4F8F" strokeWidth={5} strokeDasharray="2 11" />
+            </g>
+          )}
         </svg>
       </div>
-      <div className="absolute top-3 right-3 flex overflow-hidden rounded-xl border border-[#CFC7B2] bg-white shadow-sm">
+      <div className="flex overflow-hidden max-sm:self-end sm:absolute sm:top-3 sm:right-3 rounded-xl border border-[#CFC7B2] bg-white shadow-sm">
         <button type="button" aria-label="Zoom out" disabled={zoom <= 1} className="cursor-pointer p-2.5 hover:bg-[#F2ECE0] disabled:opacity-40" onClick={() => setZoom((z) => Math.max(1, z / 1.5))}><Minus className="h-5 w-5" /></button>
         <button type="button" aria-label="Zoom in" disabled={zoom >= 5} className="cursor-pointer border-l border-[#E4DEC9] p-2.5 hover:bg-[#F2ECE0] disabled:opacity-40" onClick={() => setZoom((z) => Math.min(5.1, z * 1.5))}><Plus className="h-5 w-5" /></button>
       </div>

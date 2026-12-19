@@ -1,15 +1,20 @@
-import { useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Link2, Pencil, Plus, Upload, X } from 'lucide-react';
-import { api, type GuestInput } from '../api';
+import { api, ApiError, type Answers, type GuestInput } from '../api';
+import AddList from '../components/AddList';
 import { useWorkspace } from '../components/AppShell';
-import { Badge, Button, Check, Choice, Empty, Input, Loading, Modal, Notice, PageTitle, Select, TextArea, useTalk } from '../components/ui';
-import { AGES, ANSWERS, copyText, count, shareOrigin, simpleAnswer, useAction, useLoad } from '../lib';
-import type { Age, Answer, Guest } from '../types';
+import { Badge, Button, Check, Choice, Empty, Input, Loading, Modal, Notice, PageTitle, Select, useTalk } from '../components/kit';
+import Character from '../components/Character';
+import ListedTwice from '../components/ListedTwice';
+import SeatsBar from '../components/SeatsBar';
+import { AGES, ANSWERS, GENDERS, copyText, count, shareOrigin, simpleAnswer, useAction, useLoad } from '../lib';
+import { kindOf } from '../room';
+import type { Age, Answer, Gender, Guest } from '../types';
 
 type Form = {
-  guestId?: string; name: string; familyGroupName: string; category: string; ageCategory: Age; phone: string; requiresAccessibleSeat: boolean;
-  warm: boolean; shortWalk: boolean; apart: string[]; answer: Answer;
+  guestId?: string; name: string; familyGroupName: string; category: string; ageCategory: Age; gender: Gender | null; closeFamily: boolean; phone: string; requiresAccessibleSeat: boolean;
+  warm: boolean; restroom: boolean; entrance: boolean; stage: boolean; apart: string[]; together: string[]; answers: Answers;
 };
 
 export default function Guests() {
@@ -17,6 +22,7 @@ export default function Guests() {
   const { wedding, events } = overview;
   const { busy, run } = useAction();
   const { ask } = useTalk();
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const { data, error, reload: reloadHere, setData } = useLoad(() => api.guests(wedding.weddingId), [wedding.weddingId]);
   const [eventId, setEventId] = useState(events[0]?.event.eventId ?? '');
@@ -26,13 +32,24 @@ export default function Guests() {
   const [draft, setDraft] = useState<Form | null>(null);
   const [importing, setImporting] = useState(false);
 
+  // Replies also come in from guests' phones: fetch the list again when the numbers change
+  const numbers = JSON.stringify([overview.totalGuests, events.map((r) => [r.people, r.plan?.changeCount])]);
+  const seen = useRef(numbers);
+  useEffect(() => {
+    if (seen.current !== numbers) void reloadHere();
+    seen.current = numbers;
+  }, [numbers, reloadHere]);
+  const seatChange = new Map((events.find((r) => r.event.eventId === eventId)?.plan?.changes ?? []).map((c) => [c.guestId, c.text]));
+
   const byId = useMemo(() => new Map((data ?? []).map((g) => [g.guestId, g])), [data]);
   const asForm = (g: Guest): Form => ({
-    guestId: g.guestId, name: g.name, familyGroupName: g.familyGroupName ?? '', category: g.category, ageCategory: g.ageCategory ?? 'adult', phone: g.phone ?? '',
-    requiresAccessibleSeat: g.requiresAccessibleSeat, warm: g.comfortPreferences.preferSheltered, shortWalk: g.comfortPreferences.preferShortWalk,
+    guestId: g.guestId, name: g.name, familyGroupName: g.familyGroupName ?? '', category: g.category, ageCategory: g.ageCategory ?? 'adult', gender: g.gender, closeFamily: g.isCloseFamily, phone: g.phone ?? '',
+    requiresAccessibleSeat: g.requiresAccessibleSeat, warm: g.comfortPreferences.preferSheltered, restroom: !!g.comfortPreferences.preferNearRestroom,
+    entrance: !!g.comfortPreferences.preferNearEntrance || (g.comfortPreferences.preferShortWalk && g.ageCategory !== 'elderly'), stage: !!g.comfortPreferences.preferNearStage,
     // The rule counts whichever of the two people it was written on, so show both
     apart: (data ?? []).filter((o) => g.incompatibleGuestIds.includes(o.guestId) || o.incompatibleGuestIds.includes(g.guestId)).map((o) => o.guestId),
-    answer: simpleAnswer(g.attendance[eventId]?.attendingStatus),
+    together: (data ?? []).filter((o) => g.preferredCompanionIds.includes(o.guestId) || o.preferredCompanionIds.includes(g.guestId)).map((o) => o.guestId),
+    answers: Object.fromEntries(events.map(({ event }) => [event.eventId, simpleAnswer(g.attendance[event.eventId]?.attendingStatus)])),
   });
   const linked = byId.get(params.get('guest') ?? '');
   const form = draft ?? (linked ? asForm(linked) : null);
@@ -46,27 +63,40 @@ export default function Guests() {
   const found = data.filter((g) =>
     (!needle || g.name.toLowerCase().includes(needle) || (g.familyGroupName ?? '').toLowerCase().includes(needle) || (g.phone ?? '').includes(needle)) &&
     (!answer || simpleAnswer(g.attendance[eventId]?.attendingStatus) === answer));
-  const add = () => setDraft({ name: '', familyGroupName: '', category: wedding.customGroupLabels[0] ?? 'Family', ageCategory: 'adult', phone: '', requiresAccessibleSeat: false, warm: false, shortWalk: false, apart: [], answer: 'confirmed' });
+  const add = () => setDraft({ name: '', familyGroupName: '', category: 'Family', ageCategory: 'adult', gender: null, closeFamily: false, phone: '', requiresAccessibleSeat: false, warm: false, restroom: false, entrance: false, stage: false, apart: [], together: [], answers: Object.fromEntries(events.map(({ event }) => [event.eventId, 'confirmed'])) });
   const refresh = () => Promise.all([reloadHere(), reload()]);
 
   const save = async () => {
     if (!form) return;
     const old = form.guestId ? byId.get(form.guestId) : undefined;
     const body: GuestInput = {
-      name: form.name.trim(), familyGroupName: form.familyGroupName.trim() || null, category: form.category, ageCategory: form.ageCategory, phone: form.phone.trim() || null,
-      requiresAccessibleSeat: form.requiresAccessibleSeat, incompatibleGuestIds: form.apart,
-      comfortPreferences: { preferNearIndoor: false, ...old?.comfortPreferences, preferSheltered: form.warm, preferShortWalk: form.shortWalk },
+      name: form.name.trim(), familyGroupName: form.familyGroupName.trim() || null, category: form.category, ageCategory: form.ageCategory, gender: form.gender, isCloseFamily: form.closeFamily, phone: form.phone.trim() || null,
+      requiresAccessibleSeat: form.requiresAccessibleSeat, incompatibleGuestIds: form.apart, preferredCompanionIds: form.together,
+      comfortPreferences: { preferNearIndoor: false, ...old?.comfortPreferences, preferSheltered: form.warm, preferShortWalk: form.ageCategory === 'elderly' && !!old?.comfortPreferences.preferShortWalk, preferNearRestroom: form.restroom, preferNearEntrance: form.entrance, preferNearStage: form.stage },
     };
     // Someone moved to a family typed by hand no longer belongs with the family they replied with
     if (old && body.familyGroupName !== old.familyGroupName) body.familyGroupId = data.find((g) => g.familyGroupName === body.familyGroupName && g.familyGroupId)?.familyGroupId ?? null;
     if (!old && body.familyGroupName) body.familyGroupId = data.find((g) => g.familyGroupName === body.familyGroupName && g.familyGroupId)?.familyGroupId ?? null;
+    let allowDuplicate = false;
+    if (!old) {
+      const twin = await api.createGuest(wedding.weddingId, { ...body, answers: form.answers }).then(() => null, (err: unknown) => err);
+      if (twin instanceof ApiError && twin.code === 'DUPLICATE') {
+        if (!(await ask({ title: 'Is this somebody else?', text: `${twin.message} Add another person with the same name?`, yes: 'Yes, add them' }))) return;
+        allowDuplicate = true;
+      } else if (twin) return void run('save', () => Promise.reject(twin));
+    }
     const ok = await run('save', async () => {
-      if (!old) await api.createGuest(wedding.weddingId, { ...body, attendingStatus: form.answer });
+      if (!old) { if (allowDuplicate) await api.createGuest(wedding.weddingId, { ...body, answers: form.answers, allowDuplicate }); }
       else {
         await api.updateGuest(old.guestId, body);
         // A rule written on the other person must also be removed there
-        for (const other of data.filter((g) => g.incompatibleGuestIds.includes(old.guestId) && !form.apart.includes(g.guestId))) await api.updateGuest(other.guestId, { incompatibleGuestIds: other.incompatibleGuestIds.filter((i) => i !== old.guestId) });
-        if (eventId && form.answer !== simpleAnswer(old.attendance[eventId]?.attendingStatus)) await api.setAnswers(eventId, [old.guestId], form.answer);
+        const not = (ids: string[]) => ids.filter((i) => i !== old.guestId);
+        for (const o of data) {
+          const apart = o.incompatibleGuestIds.includes(old.guestId) && !form.apart.includes(o.guestId);
+          const together = o.preferredCompanionIds.includes(old.guestId) && !form.together.includes(o.guestId);
+          if (apart || together) await api.updateGuest(o.guestId, { ...(apart && { incompatibleGuestIds: not(o.incompatibleGuestIds) }), ...(together && { preferredCompanionIds: not(o.preferredCompanionIds) }) });
+        }
+        for (const [event, status] of Object.entries(form.answers)) if (status !== simpleAnswer(old.attendance[event]?.attendingStatus)) await api.setAnswers(event, [old.guestId], status);
       }
       await refresh();
     }, old ? 'Guest saved.' : `${form.name.trim()} was added.`);
@@ -80,7 +110,7 @@ export default function Guests() {
   const reply = (g: Guest, status: Answer) => run(`a-${g.guestId}`, async () => {
     await api.setAnswers(eventId, [g.guestId], status);
     setData(data.map((x) => (x.guestId === g.guestId ? { ...x, attendance: { ...x.attendance, [eventId]: { ...(x.attendance[eventId] ?? { vehicleMode: null, seatingNotes: null }), attendingStatus: status } } } : x)));
-    void reload();
+    await reload();
   });
   const personalLink = () => run('link', async () => {
     const mine = (await api.personalLinks(eventId)).find((l) => l.guestId === form?.guestId);
@@ -94,8 +124,14 @@ export default function Guests() {
         <Button onClick={add}><Plus className="h-5 w-5" aria-hidden />Add a guest</Button>
       </PageTitle>
 
+      <SeatsBar first={eventId} />
+      <ListedTwice onChanged={refresh} />
+      {!!overview.untoldFamilies && data.length > 0 && (
+        <div className="mb-4"><Notice tone="info" title={`Who are they? ${count(overview.untoldFamilies, 'family', 'families')} to go`} action={<Link to="about" className="inline-flex min-h-9 items-center rounded-xl bg-[#193B2D] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#10291F]">Tell us about them</Link>}>Relative, friend or VIP, and where they would like to sit.</Notice></div>
+      )}
+
       {data.length === 0 ? (
-        <Empty title="Your guest list is empty" hint="The easiest way is to share your QR code and let families add themselves. You can also type names here or add a whole list." />
+        <Empty title="Your guest list is empty" hint={wedding.guestSource === 'list' ? 'Download our Excel file, fill in your guests, and upload it here.' : 'The easiest way is to share your QR code and let families add themselves. You can also type names here or add a whole list.'}><Button onClick={() => setImporting(true)}><Upload className="h-5 w-5" aria-hidden />Add a list</Button></Empty>
       ) : (
         <>
           <div className="mb-4 grid gap-3 sm:grid-cols-[1fr_auto_auto]">
@@ -108,12 +144,15 @@ export default function Guests() {
               const a = simpleAnswer(g.attendance[eventId]?.attendingStatus);
               return (
                 <li key={g.guestId} className="flex flex-wrap items-center gap-x-4 gap-y-2 p-3 sm:px-4">
-                  <div className="min-w-0 flex-1 basis-52">
+                  <Character guest={g} size={48} />
+                  <div className="min-w-0 flex-1 basis-44">
                     <p className="text-lg font-semibold">{g.name}</p>
                     <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base text-[#4D5A52]">
-                      {[g.familyGroupName, g.category].filter(Boolean).join(', ')}
-                      {g.ageCategory && g.ageCategory !== 'adult' && <Badge>{AGES[g.ageCategory]}</Badge>}
+                      {[g.familyGroupName, g.category !== 'Family' && g.category].filter(Boolean).join(', ')}
+                      {g.ageCategory && g.ageCategory !== 'adult' && <Badge>{kindOf(g)}</Badge>}
+                      {g.isCloseFamily && <Badge>Close family</Badge>}
                       {g.requiresAccessibleSeat && <Badge tone="info">Wheelchair seat</Badge>}
+                      {seatChange.has(g.guestId) && <span title={seatChange.get(g.guestId)}><Badge tone="wait">Seat needs to change</Badge></span>}
                     </p>
                   </div>
                   {eventId && (
@@ -139,15 +178,20 @@ export default function Guests() {
             <Input label="Family" list="families" maxLength={120} placeholder="For example: Sharma family" value={form.familyGroupName} onChange={(e) => set({ familyGroupName: e.target.value })} hint="People with the same family name here sit together." />
             <datalist id="families">{[...new Set(data.map((g) => g.familyGroupName).filter(Boolean))].map((f) => <option key={f} value={f!} />)}</datalist>
             <Choice label="Age" value={form.ageCategory} options={(Object.keys(AGES) as Age[]).map((value) => ({ value, label: AGES[value] }))} onChange={(ageCategory) => set({ ageCategory })} />
-            {eventId && <Choice label={`Coming to ${events.find((r) => r.event.eventId === eventId)?.event.name}?`} value={form.answer} options={Object.entries(ANSWERS).map(([value, label]) => ({ value: value as Answer, label }))} onChange={(a) => set({ answer: a })} />}
+            <Choice label="Shown in the room as (optional)" value={form.gender} options={(['female', 'male'] as Gender[]).map((value) => ({ value, label: GENDERS[form.ageCategory][value] }))} onChange={(gender) => set({ gender })} />
+            {events.map(({ event }) => <Choice key={event.eventId} label={`Coming to ${event.name}?`} value={form.answers[event.eventId]} options={Object.entries(ANSWERS).map(([value, label]) => ({ value: value as Answer, label }))} onChange={(a) => set({ answers: { ...form.answers, [event.eventId]: a } })} />)}
             <div>
               <Check label="Needs a wheelchair-friendly seat" checked={form.requiresAccessibleSeat} onChange={(e) => set({ requiresAccessibleSeat: e.target.checked })} />
+              <Check label="Close family of the couple" hint="Their whole family sits near the stage." checked={form.closeFamily} onChange={(e) => set({ closeFamily: e.target.checked })} />
               <Check label="Would like a warm seat" checked={form.warm} onChange={(e) => set({ warm: e.target.checked })} />
-              <Check label="Should not have to walk far" checked={form.shortWalk} onChange={(e) => set({ shortWalk: e.target.checked })} />
+              <Check label="Should sit near a restroom" hint="Not needed for wheelchair users: it already counts for them." checked={form.restroom} onChange={(e) => set({ restroom: e.target.checked })} />
+              <Check label="Should sit near the entrance" checked={form.entrance} onChange={(e) => set({ entrance: e.target.checked })} />
+              <Check label="Should sit near the stage" checked={form.stage} onChange={(e) => set({ stage: e.target.checked })} />
             </div>
-            <Apart guests={data} me={form.guestId} chosen={form.apart} onChange={(apart) => set({ apart })} />
+            <Pick label="Would like to sit with" hint="For friends. Families already sit together." guests={data} me={form.guestId} chosen={form.together} not={form.apart} onChange={(together) => set({ together })} />
+            <Pick label="Must not share a table with" guests={data} me={form.guestId} chosen={form.apart} not={form.together} apart onChange={(apart) => set({ apart })} />
             <div className="grid gap-4 sm:grid-cols-2">
-              <Select label="Group" value={form.category} onChange={(e) => set({ category: e.target.value })}>{[...new Set([form.category, ...wedding.customGroupLabels, 'Family'])].map((c) => <option key={c}>{c}</option>)}</Select>
+              <Select label="Who are they to the couple?" value={form.category} onChange={(e) => set({ category: e.target.value })}>{[...new Set(['Family', ...wedding.customGroupLabels, form.category])].map((c) => <option key={c} value={c}>{c === 'Family' ? 'Not said yet' : c}</option>)}</Select>
               <Input label="Phone" type="tel" maxLength={30} value={form.phone} onChange={(e) => set({ phone: e.target.value })} />
             </div>
             <Button type="submit" size="lg" className="w-full" busy={busy === 'save'}>{form.guestId ? 'Save' : 'Add guest'}</Button>
@@ -160,18 +204,19 @@ export default function Guests() {
           </form>
         )}
       </Modal>
-      <ImportList open={importing} onClose={() => setImporting(false)} onAdd={(guests, status) => run('import', async () => { await api.importGuests(wedding.weddingId, guests, status); await refresh(); }, `${count(guests.length, 'guest')} added.`)} busy={busy === 'import'} />
+      <AddList open={importing} wedding={wedding} events={events.map((r) => r.event)} onClose={() => setImporting(false)} onAdded={async (fromFile) => { await refresh(); if (fromFile) navigate('about'); }} />
     </>
   );
 }
 
-function Apart({ guests, me, chosen, onChange }: { guests: Guest[]; me?: string; chosen: string[]; onChange: (ids: string[]) => void }) {
+/** Chooses other guests by typing their names. */
+function Pick({ label, hint, guests, me, chosen, not, apart = false, onChange }: { label: string; hint?: string; guests: Guest[]; me?: string; chosen: string[]; not: string[]; apart?: boolean; onChange: (ids: string[]) => void }) {
   const [search, setSearch] = useState('');
   const needle = search.trim().toLowerCase();
-  const matches = needle ? guests.filter((g) => g.guestId !== me && !chosen.includes(g.guestId) && `${g.name} ${g.familyGroupName ?? ''}`.toLowerCase().includes(needle)).sort((a, b) => Number(b.name.toLowerCase().includes(needle)) - Number(a.name.toLowerCase().includes(needle))).slice(0, 6) : [];
+  const matches = needle ? guests.filter((g) => g.guestId !== me && !chosen.includes(g.guestId) && !not.includes(g.guestId) && `${g.name} ${g.familyGroupName ?? ''}`.toLowerCase().includes(needle)).sort((a, b) => Number(b.name.toLowerCase().includes(needle)) - Number(a.name.toLowerCase().includes(needle))).slice(0, 6) : [];
   return (
     <div>
-      <Input label="Must not share a table with" type="search" placeholder="Type a name" value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
+      <Input label={label} hint={hint} type="search" placeholder="Type a name" value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
       {matches.length > 0 && (
         <ul className="mt-1 overflow-hidden rounded-xl border border-[#CFC7B2] bg-white">
           {matches.map((g) => <li key={g.guestId}><button type="button" className="w-full cursor-pointer px-4 py-2.5 text-left hover:bg-[#E9F0E6]" onClick={() => { onChange([...chosen, g.guestId]); setSearch(''); }}>{g.name} <span className="text-sm text-[#5C6860]">{g.familyGroupName}</span></button></li>)}
@@ -180,58 +225,9 @@ function Apart({ guests, me, chosen, onChange }: { guests: Guest[]; me?: string;
       <div className="mt-2 flex flex-wrap gap-2 empty:hidden">
         {chosen.map((id) => {
           const name = guests.find((g) => g.guestId === id)?.name;
-          return <span key={id} className="inline-flex items-center gap-1 rounded-full border border-[#E5C6C0] bg-[#F9ECEA] py-1 pr-1.5 pl-3">{name}<button type="button" aria-label={`Allow ${name} again`} className="cursor-pointer rounded-full p-1 hover:bg-white" onClick={() => onChange(chosen.filter((c) => c !== id))}><X className="h-4 w-4" /></button></span>;
+          return <span key={id} className={`inline-flex items-center gap-1 rounded-full border py-1 pr-1.5 pl-3 ${apart ? 'border-[#E5C6C0] bg-[#F9ECEA]' : 'border-[#CBD8C6] bg-[#E9F0E6]'}`}>{name}<button type="button" aria-label={apart ? `Allow ${name} again` : `Not with ${name}`} className="cursor-pointer rounded-full p-1 hover:bg-white" onClick={() => onChange(chosen.filter((c) => c !== id))}><X className="h-4 w-4" /></button></span>;
         })}
       </div>
     </div>
-  );
-}
-
-/** Reads names typed one per line, or rows copied from Excel or saved as CSV. */
-export function readList(text: string): GuestInput[] {
-  const rows: string[][] = [];
-  let [cell, row, quoted] = ['', [] as string[], false];
-  const split = text.includes('\t') ? '\t' : ',';
-  for (const ch of `${text.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n')}\n`) {
-    if (quoted) { if (ch === '"') quoted = false; else cell += ch; continue; }
-    if (ch === '"' && cell.trim() === '') { quoted = true; cell = ''; } else if (ch === split) { row.push(cell.trim()); cell = ''; } else if (ch === '\n') { row.push(cell.trim()); if (row.some(Boolean)) rows.push(row); row = []; cell = ''; } else cell += ch;
-  }
-  let columns = ['name', 'family', 'age', 'phone'];
-  const heading = rows[0]?.map((h) => h.toLowerCase()) ?? [];
-  if (heading.some((h) => ['name', 'guest', 'guest name', 'full name'].includes(h))) {
-    const known = ['phone', 'mobile', 'family', 'age', 'group', 'wheelchair', 'name', 'guest'];
-    columns = heading.map((h) => known.find((k) => h.includes(k)) ?? '').map((k) => ({ mobile: 'phone', guest: 'name' })[k] ?? k);
-    if (heading.some((h) => h.includes('family') && h.includes('name'))) columns = columns.map((c, i) => (heading[i].includes('family') ? 'family' : c));
-    rows.shift();
-  }
-  const at = (r: string[], c: string) => r[columns.indexOf(c)]?.trim() || '';
-  return rows.map((r): GuestInput => {
-    const age = at(r, 'age').toLowerCase();
-    const years = parseInt(age, 10);
-    return {
-      name: at(r, 'name').slice(0, 120), familyGroupName: at(r, 'family').slice(0, 120) || null, phone: at(r, 'phone').slice(0, 30) || null,
-      ...(at(r, 'group') && { category: at(r, 'group').slice(0, 120) }), requiresAccessibleSeat: /^(y|true|1)/i.test(at(r, 'wheelchair')),
-      ageCategory: /^(child|kid|baby|infant)/.test(age) || years < 13 ? 'child' : /^(senior|elder|old)/.test(age) || years >= 60 ? 'elderly' : 'adult',
-    };
-  }).filter((g) => g.name);
-}
-
-function ImportList({ open, onClose, onAdd, busy }: { open: boolean; onClose: () => void; onAdd: (g: GuestInput[], status: Answer) => Promise<boolean>; busy: boolean }) {
-  const [text, setText] = useState('');
-  const [status, setStatus] = useState<Answer>('confirmed');
-  const guests = useMemo(() => readList(text), [text]);
-  return (
-    <Modal open={open} onClose={onClose} title="Add a list of guests" wide>
-      <div className="space-y-4">
-        <TextArea label="Type or paste names, one per line" rows={8} value={text} onChange={(e) => setText(e.target.value)} placeholder={'Meera Iyer, Iyer family, Senior\nArjun Iyer, Iyer family\nDiya Iyer, Iyer family, Child'} hint="After each name you can add the family, then Adult, Senior or Child, then a phone number. You can also paste straight from Excel." />
-        <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[#CFC7B2] bg-white px-4 py-2.5 font-medium hover:bg-[#F2ECE0]">
-          <Upload className="h-4 w-4" aria-hidden />Or choose a CSV file
-          <input type="file" accept=".csv,.txt,text/csv,text/plain" className="sr-only" onChange={async (e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file) setText(await file.text()); }} />
-        </label>
-        <Choice label="Are these guests coming?" value={status} options={[{ value: 'confirmed' as Answer, label: 'Yes, they are coming' }, { value: 'expected' as Answer, label: 'Not sure yet' }]} onChange={setStatus} />
-        {guests.length > 0 && <Notice tone={guests.length > 1000 ? 'bad' : 'good'}>{guests.length > 1000 ? 'Please add at most 1,000 guests at a time.' : `Found ${count(guests.length, 'guest')}: ${guests.slice(0, 4).map((g) => g.name).join(', ')}${guests.length > 4 ? '…' : ''}`}</Notice>}
-        <Button size="lg" className="w-full" disabled={!guests.length || guests.length > 1000} busy={busy} onClick={async () => { if (await onAdd(guests, status)) { setText(''); onClose(); } }}>{guests.length ? `Add ${count(guests.length, 'guest')}` : 'Add guests'}</Button>
-      </div>
-    </Modal>
   );
 }

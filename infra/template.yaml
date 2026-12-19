@@ -12,6 +12,29 @@ Parameters:
     Default: 'false'
     AllowedValues: ['true', 'false']
     Description: Lets anyone create a sample wedding without an account. Each one adds about 500 rows to the database.
+  GoogleClientId:
+    Type: String
+    Default: ''
+    Description: Optional, for "Continue with Google". Add WebsiteUrl + /auth/google/callback as a redirect address in the Google console.
+  GoogleClientSecret:
+    Type: String
+    Default: ''
+    NoEcho: true
+  SmtpHost:
+    Type: String
+    Default: ''
+    Description: Optional mail server, so people can reset a forgotten password with a code sent by email.
+  SmtpUser:
+    Type: String
+    Default: ''
+  SmtpPassword:
+    Type: String
+    Default: ''
+    NoEcho: true
+  SmtpFrom:
+    Type: String
+    Default: ''
+    Description: The address these emails come from. Empty means the same as SmtpUser.
 
 Globals:
   Function:
@@ -88,6 +111,12 @@ Resources:
         Variables:
           ALLOWED_ORIGINS: !Ref WebsiteUrl
           DEMO_ENABLED: !Ref DemoEnabled
+          GOOGLE_CLIENT_ID: !Ref GoogleClientId
+          GOOGLE_CLIENT_SECRET: !Ref GoogleClientSecret
+          SMTP_HOST: !Ref SmtpHost
+          SMTP_USER: !Ref SmtpUser
+          SMTP_PASSWORD: !Ref SmtpPassword
+          SMTP_FROM: !Ref SmtpFrom
           APP_SECRET_ARN: !Ref Secret
           REPORT_BUCKET: !Ref Archive
           OPTIMIZATION_STATE_MACHINE_ARN: !Ref Planner

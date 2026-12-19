@@ -107,8 +107,8 @@ def finish(job_id: str) -> Dict[str, Any]:
             )
         except Conflict:
             raise PlanStopped("The room was changed while the plan was being made. Please try again.") from None
-        if event.status == "draft":
-            repo.update_event(event.eventId, status="optimized")
+        # A guest who was changed while the plan was being made is newer than this, so they stay on the list of changes
+        repo.update_event(event.eventId, arrangedAt=job.createdAt, **({"status": "optimized"} if event.status == "draft" else {}))
     repo.save_result(job_id, result)
     _done(job_id)
     return {"jobId": job_id}

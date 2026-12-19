@@ -2,23 +2,26 @@
 from __future__ import annotations
 
 import secrets
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends
 
-from .. import ids
+from .. import ids, same
 from ..access import current_user, event_or_404, found, merged, my_wedding, organizer, our_wedding, stop
 from ..models import (
-    CoupleLoginRequest, Event, EventCreate, EventDuplicateRequest, EventUpdate, Guest, Layout, User, Venue, VenueCreate, VenueUpdate,
+    CoupleLoginRequest, Event, EventCreate, EventDuplicateRequest, EventUpdate, Guest, Layout, PlanStatus, SeatNode, User, Venue, VenueCreate, VenueUpdate,
     Wedding, WeddingCreate, WeddingUpdate,
 )
 from ..parking import vehicles_from_replies
 from ..repo import repo
 from ..sample import create_sample_wedding
 from ..security import hash_password, new_passcode
-from ..solver.rules import capacity_of, guests_to_seat, plan_status, status_for, tables_of
+from ..solver.changes import seat_changes
+from ..solver.places import WARM, distance_to, seat_position
+from ..solver.rules import capacity_of, family_key, guests_to_seat, plan_status, status_for, tables_of
 
 router = APIRouter(prefix="/api", tags=["weddings"])
+SHOWN_CHANGES = 30
 
 
 def empty_room(event: Event) -> Layout:
@@ -86,20 +89,21 @@ def _numbers(event: Event, guests: List[Guest], layout: Layout, parties: list) -
         by_status[status if status in by_status else "waiting"] += 1
         if status == "confirmed":
             coming.append(g)
-    ages = {"adult": 0, "elderly": 0, "child": 0}
-    for g in coming:
-        ages[g.ageCategory or "adult"] += 1
+    ages, ages_waiting = ({"adult": 0, "elderly": 0, "child": 0} for _ in range(2))
+    for g in guests:
+        status = status_for(g, event.eventId)
+        if status != "declined":
+            (ages if status == "confirmed" else ages_waiting)[g.ageCategory or "adult"] += 1
     tables = tables_of(layout)
-    plan = plan_status(layout, guests, event)
     return {
         "event": event,
         "people": by_status,
         "ages": ages,
+        "agesWaiting": ages_waiting,  # for the caterer: so many more if everybody who has not replied comes too
         "accessible": {"needed": sum(g.requiresAccessibleSeat for g in coming), "available": sum(s.isAccessible for t in tables for s in t.seats)},
         "vehicles": vehicles_from_replies(event, guests, parties),
         "totalSeats": sum(capacity_of(t) for t in tables),
         "toSeat": len(guests_to_seat(guests, event)),
-        "plan": plan,
     }
 
 
@@ -108,27 +112,80 @@ def overview(wedding: Wedding = Depends(our_wedding), user: User = Depends(curre
     """Everything the home screen needs in one request."""
     wid = wedding.weddingId
     events, guests, venues, parties = repo.list_events(wid), repo.list_guests(wid), repo.list_venues(wid), repo.list_parties(wid)
-    rows = [_numbers(ev, guests, repo.get_layout(ev.eventId) or empty_room(ev), parties) for ev in events]
-    for row in rows:
-        ev: Event = row["event"]
-        if ev.publishedVersion:
-            row["plan"].changedSincePublish = published_is_old(ev, row["plan"].toSeat)
-    steps = _steps(wid, events, venues, rows, bool(guests))
+    layouts = [repo.get_layout(ev.eventId) or empty_room(ev) for ev in events]
+    rows = [_numbers(ev, guests, layout, parties) for ev, layout in zip(events, layouts)]
     if user.role == "couple":  # unfinished plans, and who must be kept apart, stay with the organizer
         steps, rows = [], [{**row, "plan": None} for row in rows]
-    return {"wedding": wedding, "events": rows, "venues": venues, "totalGuests": len(guests), "totalFamilies": len(parties), "steps": steps}
+    else:
+        places = {v.venueId: v for v in venues}
+        for row, layout in zip(rows, layouts):
+            row["plan"] = status_of(wedding, row["event"], layout, guests, places.get(row["event"].venueId or ""))
+        steps = _steps(wedding, venues, rows, guests)
+    private = {} if user.role == "couple" else {"untoldFamilies": len(_untold(guests)), "duplicates": len(same.pairs(guests))}
+    return {"wedding": wedding, "events": rows, "venues": venues, "totalGuests": len(guests), "totalFamilies": len(parties), "steps": steps, **private}
 
 
-def published_is_old(event: Event, to_seat: int) -> bool:
-    """True when the published plan no longer matches the working plan."""
-    sheet = repo.latest_published(event.eventId)
-    layout = repo.get_layout(event.eventId)
-    return bool(sheet and layout and (sheet["assignments"] != layout.assignments or len(sheet["assignments"]) != to_seat))
+def _untold(guests: List[Guest]) -> List[str]:
+    """Families for whom the organizer has not said yet who they are to the couple."""
+    told: Dict[str, bool] = {}
+    for g in guests:
+        told[family_key(g)] = told.get(family_key(g), False) or g.isCloseFamily or g.category.strip().lower() not in ("", "family")
+    return [k for k, v in told.items() if not v]
 
 
-def _steps(wid: str, events: List[Event], venues: List[Venue], rows: List[Dict[str, Any]], any_guests: bool) -> List[Dict[str, Any]]:
-    """The wedding as a short to-do list, each item done or not, with a link to the right screen."""
-    base = f"/app/weddings/{wid}"
+def status_of(wedding: Wedding, event: Event, room: Layout, guests: List[Guest], venue: Optional[Venue]) -> PlanStatus:
+    """Where the seating plan stands: can it be published, what changed, and what to watch out for."""
+    status = plan_status(room, guests, event)
+    changes = seat_changes(room, guests, event)
+    status.changes, status.changeCount = changes[:SHOWN_CHANGES], len(changes)
+    if venue and status.toSeat > venue.seatingCapacity:
+        status.warnings.append(f"{status.toSeat} guests are coming, but {venue.name} holds {venue.seatingCapacity}. More chairs will not solve this: please speak to the venue.")
+    restrooms = [o for o in room.objects if o.type == "restroom"]
+    wheelchairs = sum(g.requiresAccessibleSeat for g in guests_to_seat(guests, event))
+    if wheelchairs and restrooms and not any(o.wheelchairFriendly for o in restrooms):
+        status.warnings.append(f"{wheelchairs} {'guest uses' if wheelchairs == 1 else 'guests use'} a wheelchair, but no restroom is marked as wheelchair-friendly. Please ask the venue, then mark it in the room.")
+    labels = {o.objectId for o in tables_of(room)}
+    if any(r.tableId and r.tableId not in labels for r in event.rules):
+        status.warnings.append("One of your own rules is about a table that is no longer in the room. Please choose another table for it under “Your seating rules”.")
+    if event.publishedVersion:
+        sheet, now = repo.latest_published(event.eventId), plan_sheet(wedding, event, room, guests, venue)
+        status.changedSincePublish = bool(sheet) and (len(room.assignments) != status.toSeat or any((sheet.get(k) or None) != (now[k] or None) for k in now))  # type: ignore[union-attr]
+    return status
+
+
+def plan_sheet(wedding: Wedding, event: Event, room: Layout, guests: List[Guest], venue: Optional[Venue]) -> Dict[str, Any]:
+    """The plan as a printable list of tables."""
+    people = {g.guestId: g for g in guests}
+    tables = []
+    for t in tables_of(room):
+        seated = [(s, people[room.assignments[s.seatId]]) for s in t.seats if room.assignments.get(s.seatId) in people]
+        tables.append({
+            "objectId": t.objectId, "label": t.label, "capacity": capacity_of(t), "warm": t.comfortType in WARM,
+            "guests": [{"name": g.name, "family": g.familyGroupName, "seat": s.label, "accessible": g.requiresAccessibleSeat, "age": g.ageCategory} for s, g in seated],
+        })
+    return {
+        "wedding": {"name": wedding.name, "coupleNames": wedding.coupleOrFamilyNames},
+        "event": {"eventId": event.eventId, "name": event.name, "date": event.date, "startTime": event.startTime, "endTime": event.endTime},
+        "venue": {"name": venue.name, "address": venue.address} if venue else None,
+        "tables": tables, "assignments": room.assignments, "seated": len(room.assignments), "restrooms": _restrooms(room),
+    }
+
+
+def _restrooms(room: Layout) -> List[Dict[str, Any]]:
+    """Each restroom with the tables closest to it, for whoever shows guests the way."""
+    middles = {t.label: seat_position(t, SeatNode(seatId="", label="", relX=t.width / 2, relY=t.height / 2)) for t in tables_of(room)}
+    return [
+        {"label": o.label, "wheelchairFriendly": o.wheelchairFriendly, "closest": sorted(middles, key=lambda label: distance_to(o, middles[label]))[:4]}
+        for o in room.objects if o.type == "restroom"
+    ]
+
+
+def _steps(wedding: Wedding, venues: List[Venue], rows: List[Dict[str, Any]], guests: List[Guest]) -> List[Dict[str, Any]]:
+    """The wedding as a short to-do list, each item done or not, with a link to the right screen.
+
+    There are two ways through it: guests answer an invitation, or the organizer brings a finished list and nobody is asked.
+    """
+    base, events, untold = f"/app/weddings/{wedding.weddingId}", [r["event"] for r in rows], len(_untold(guests))
 
     def first_without(test) -> str:
         return next((r["event"].eventId for r in rows if not test(r)), rows[0]["event"].eventId if rows else "")
@@ -143,14 +200,28 @@ def _steps(wid: str, events: List[Event], venues: List[Venue], rows: List[Dict[s
     has_room = lambda r: r["totalSeats"] > 0  # noqa: E731
     has_plan = lambda r: r["plan"].seated > 0  # noqa: E731
     is_public = lambda r: r["event"].publishedVersion > 0  # noqa: E731
-    return [
+    is_checked = lambda r: bool(r["event"].rulesCheckedAt)  # noqa: E731
+    about = step(
+        "about", "Say who your guests are",
+        f"{untold} {'family' if untold == 1 else 'families'} still to go: relative, friend or VIP, and where they would like to sit." if untold else "Relative, friend or VIP, and where they would like to sit.",
+        bool(guests) and not untold, f"{base}/guests/about",
+    )
+    has_list = wedding.guestSource == "list"
+    first = [
         step("event", "Add your events", "Reception, Sangeet, ceremony: whatever you are celebrating.", bool(events), f"{base}/events"),
         step("venue", "Add the venue", "Where it happens and how many vehicles can park.", bool(venues) and all(e.venueId for e in events), f"{base}/events"),
-        step("tables", "Set up the tables", "Pick a table style and we fill the room for you.", bool(rows) and all(map(has_room, rows)), seating(has_room)),
-        step("guests", "Invite your guests", "Share one QR code on WhatsApp, or add guests yourself.", any_guests, f"{base}/invitation"),
+    ]
+    tables = step("tables", "Set up the tables", "Pick a table style and we fill the room for you.", bool(rows) and all(map(has_room, rows)), seating(has_room))
+    last = [
         step("plan", "Make the seating plan", "One button. Families stay together.", bool(rows) and all(map(has_plan, rows)), seating(has_plan)),
         step("publish", "Publish the plan", "The couple can then see it, and you can print it.", bool(rows) and all(map(is_public, rows)), seating(is_public)),
     ]
+    if has_list:
+        return [
+            *first, step("guests", "Add your guest list", "Fill in our Excel file and upload it.", bool(guests), f"{base}/guests"), about, tables,
+            step("rules", "Check the seating rules", "See what we take care of, and add rules of your own.", bool(rows) and all(map(is_checked, rows)), f"{seating(is_checked)}?rules=1" if rows else f"{base}/events"), *last,
+        ]
+    return [*first, tables, step("guests", "Invite your guests", "Share one QR code on WhatsApp, or add guests yourself.", bool(guests), f"{base}/invitation"), about, *last]
 
 
 # ── Events ────────────────────────────────────────────────────────────────────
@@ -185,7 +256,8 @@ def duplicate_event(event_id: str, body: EventDuplicateRequest, wedding: Wedding
     source, now = event_or_404(event_id), ids.now_iso()
     copy = source.model_copy(update={
         "eventId": ids.new_id(wedding.weddingId, "e"), "name": body.newName or f"{source.name} (copy)",
-        "status": "draft", "publishedVersion": 0, "publishedAt": None, "createdAt": now, "updatedAt": now,
+        "status": "draft", "publishedVersion": 0, "publishedAt": None, "arrangedAt": "", "rulesAt": "",
+        "rules": source.rules if body.copyLayout else [r for r in source.rules if not r.tableId], "createdAt": now, "updatedAt": now,
     })
     room = repo.get_layout(event_id) if body.copyLayout else None
     blank = empty_room(copy)

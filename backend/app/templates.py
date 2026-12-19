@@ -6,7 +6,8 @@ import secrets
 from typing import List, Tuple
 
 from .models import Layout, LayoutObject, SeatNode
-from .solver.rules import capacity_of, seat_position, tables_of
+from .solver.places import Places
+from .solver.rules import capacity_of, tables_of
 
 Room = Tuple[List[LayoutObject], float, float]  # objects, width, height
 EDGE = 60.0
@@ -76,24 +77,27 @@ def _finish(tables: List[LayoutObject], width: float, height: float, stage: str 
 
 
 def mark_accessible(layout: Layout, wanted: int) -> None:
-    """Makes sure at least `wanted` chairs are wheelchair-friendly, starting beside the entrance, two per table."""
-    tables = tables_of(layout)
-    missing = wanted - sum(s.isAccessible for t in tables for s in t.seats)
-    doors = [(o.x + o.width / 2, o.y + o.height / 2) for o in layout.objects if o.type == "entrance"] or [(layout.canvasWidth / 2, layout.canvasHeight)]
+    """Makes sure at least `wanted` chairs are wheelchair-friendly: near the entrance, but not in the
+    doorway itself, two per table so that each person can have family around them."""
+    places = Places(layout)
+    missing = wanted - sum(s.isAccessible for t in places.tables for s in t.seats)
+    door = [o for o in layout.objects if o.type == "entrance"]
 
-    def distance(t: LayoutObject, s: SeatNode) -> float:
-        x, y = seat_position(t, s)
-        return min(math.hypot(x - dx, y - dy) for dx, dy in doors)
+    def distance(s: SeatNode) -> float:
+        x, y = places.at[s.seatId]
+        return min((math.hypot(x - d.x - d.width / 2, y - d.y - d.height / 2) for d in door), default=math.hypot(x - layout.canvasWidth / 2, y - layout.canvasHeight))
 
-    tables.sort(key=lambda t: min(distance(t, s) for s in t.seats))
-    per_table = 2
-    while missing > 0 and any(not s.isAccessible for t in tables for s in t.seats):
+    order = sorted(range(len(places.tables)), key=lambda t: places.door_rank[t] + len(places.tables) * 0.2 * places.busy_share[t] + (places.restroom(t, True) or (0, 0))[1])
+    near = [t for t in order if places.near_door[t]]
+    biggest = max((len(t.seats) for t in places.tables), default=0)
+    rounds = [(near, 2), (near, 4), *((order, n) for n in range(2, biggest + 2, 2))]
+    for tables, limit in rounds:  # only as many per table, and as far away, as it takes
         for t in tables:
-            here = sum(s.isAccessible for s in t.seats)
-            for s in sorted(t.seats, key=lambda s: distance(t, s)):
-                if missing > 0 and here < per_table and not s.isAccessible:
+            seats = places.tables[t].seats
+            here = sum(s.isAccessible for s in seats)
+            for s in sorted(seats, key=lambda s: (s.seatId in places.busy, distance(s))):
+                if missing > 0 and here < limit and not s.isAccessible:
                     s.isAccessible, here, missing = True, here + 1, missing - 1
-        per_table += 2
 
 
 def build_room(template: str, guests: int, seats_per_table: int = 10, venue: str = "indoor") -> Room:
@@ -206,8 +210,11 @@ def add_what_is_missing(layout: Layout, guests: int, accessible: int, seats_per_
                 number += 1
             new.append(round_table(f"Table {number}", EDGE + (i % cols) * size, bottom + (i // cols) * size, seats_per_table, comfort))
         # Doors and other fittings near the bottom wall move down to make space
-        moved = [o.model_copy(update={"y": o.y + extra_h}) if not o.seats and o.type in ("entrance", "exit") and o.y + o.height > bottom else o for o in layout.objects]
+        moved = [o.model_copy(update={"y": o.y + extra_h}) if not o.seats and o.type in ("entrance", "exit", "restroom") and o.y + o.height > bottom else o for o in layout.objects]
         layout = layout.model_copy(update={"objects": moved + new, "canvasHeight": max(layout.canvasHeight + extra_h, bottom + extra_h + 90)})
     layout = layout.model_copy(deep=True)
+    if short > 0:  # the entrance has moved away, so wheelchair-friendly chairs that are now far from it do not count
+        places = Places(layout)
+        accessible += sum(s.isAccessible for t, o in enumerate(places.tables) if not places.near_door[t] for s in o.seats)
     mark_accessible(layout, accessible)
     return layout

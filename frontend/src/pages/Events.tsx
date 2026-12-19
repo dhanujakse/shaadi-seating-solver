@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Copy, MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useWorkspace } from '../components/AppShell';
-import { Badge, Button, Card, Check, Choice, Empty, Input, Modal, PageTitle, Select, useTalk } from '../components/ui';
+import { Badge, Button, Card, Check, Choice, Empty, Input, Modal, PageTitle, Select, useTalk } from '../components/kit';
 import { count, niceDate, niceTime, useAction } from '../lib';
 import type { EventItem, ParkingCapacity, Venue } from '../types';
 

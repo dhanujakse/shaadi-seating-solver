@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { api } from '../api';
-import { Button, Card, Choice, Loading, Notice, TextArea } from '../components/ui';
+import { Button, Card, Choice, Loading, Notice, TextArea } from '../components/kit';
 import { niceDate, niceTime, useAction, useLoad } from '../lib';
 import type { VehicleMode } from '../types';
 

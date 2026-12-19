@@ -3,8 +3,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Copy } from 'lucide-react';
 import { api } from '../api';
 import { useWorkspace } from '../components/AppShell';
-import { Button, Card, Input, Notice, PageTitle, useTalk } from '../components/ui';
-import { copyText, shareOrigin, useAction, useLoad } from '../lib';
+import { Button, Card, Choice, Input, Notice, PageTitle, useTalk } from '../components/kit';
+import { SOURCES, SOURCE_HINT, copyText, shareOrigin, useAction, useLoad } from '../lib';
 
 export default function Settings() {
   const { overview, reload } = useWorkspace();
@@ -12,7 +12,7 @@ export default function Settings() {
   const navigate = useNavigate();
   const { ask } = useTalk();
   const { busy, run } = useAction();
-  const [form, setForm] = useState({ name: wedding.name, coupleOrFamilyNames: wedding.coupleOrFamilyNames ?? '', startDate: wedding.startDate, endDate: wedding.endDate });
+  const [form, setForm] = useState({ name: wedding.name, coupleOrFamilyNames: wedding.coupleOrFamilyNames ?? '', startDate: wedding.startDate, endDate: wedding.endDate, guestSource: wedding.guestSource });
   const [groups, setGroups] = useState(wedding.customGroupLabels.join(', '));
   const { data: couple, reload: reloadCouple } = useLoad(() => api.coupleLogin(wedding.weddingId), [wedding.weddingId]);
   const [typed, setTyped] = useState<string | null>(null);
@@ -40,6 +40,10 @@ export default function Settings() {
             <div className="grid gap-4 sm:grid-cols-2">
               <Input label="First day" type="date" required value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} />
               <Input label="Last day" type="date" required min={form.startDate} value={form.endDate} onChange={(e) => setForm({ ...form, endDate: e.target.value })} />
+            </div>
+            <div>
+              <Choice label="How do you know who is coming?" value={form.guestSource} options={SOURCES} onChange={(guestSource) => setForm({ ...form, guestSource })} />
+              <p className="mt-2 text-sm text-[#5C6860]">{SOURCE_HINT[form.guestSource]}{form.guestSource === 'list' && wedding.guestSource === 'ask' && ' Replies you already have are kept.'}</p>
             </div>
             <Input label="Guest groups" value={groups} onChange={(e) => setGroups(e.target.value)} hint="Separate them with commas." />
             <Button type="submit" busy={busy === 'save'}>Save</Button>

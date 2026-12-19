@@ -3,7 +3,8 @@
 Row keys (one table):
     W#{wedding}  META | EVENT#.. | VENUE#.. | GUEST#.. | PARTY#.. | INVITE | COUPLE | AUDIT#..
     E#{event}    LAYOUT | SNAP#{version} | PARKING | RESULT | LOCK | JOB#.. | CANDIDATE#.. | PLAN#{version}
-    USER#{name}  META
+    USER#{name}  META          (an organizer's name is their email)
+    CODE#{email} META          (a code for a forgotten password)
 """
 from __future__ import annotations
 
@@ -64,6 +65,16 @@ class Repo:
 
     def update_user(self, username: str, **fields: Any) -> None:
         change(self.table, f"USER#{username.lower()}", "META", lambda d: {**d, **fields})
+
+    def edit_email_code(self, email: str, edit: Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]) -> None:
+        """The code for a forgotten password. The row removes itself after an hour."""
+        key = f"CODE#{email}"
+        if self.table.get(key, "META") is None:
+            try:
+                self.table.write([Write(Row(key, "META", {}, ttl=int(time.time()) + 3600), expect=ABSENT)])
+            except Conflict:
+                pass  # two requests at once: the other one made the row
+        change(self.table, key, "META", edit)
 
     def couple_username(self, wedding_id: str) -> Optional[str]:
         row = self.table.get(_w(wedding_id), "COUPLE")
@@ -175,6 +186,11 @@ class Repo:
             if party is not None and not party["guestIds"]:
                 self.table.delete_many([(_w(guest.guestId), f"PARTY#{guest.partyId}")])
         self.unseat(guest.weddingId, {guest.guestId})
+
+    def delete_guests(self, wedding_id: str, guest_ids: List[str]) -> None:
+        """Removes people who are not part of a reply. Their chairs must have been given away already."""
+        self.table.delete_many([(_w(i), f"GUEST#{i}") for i in guest_ids])
+        self.unseat(wedding_id, set(guest_ids))
 
     def unseat(self, wedding_id: str, guest_ids: set) -> None:
         """Free the chairs of people who were removed."""

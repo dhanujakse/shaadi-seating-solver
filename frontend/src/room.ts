@@ -1,10 +1,11 @@
 /** Geometry and ready-made pieces for the room. */
-import type { ComfortType, ObjectType, Room, RoomObject, Seat } from './types';
+import { AGES, GENDERS } from './lib';
+import type { Age, ComfortType, Gender, Guest, ObjectType, Room, RoomObject, Seat } from './types';
 
 export const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 /** Where a chair is in the room. Pieces turn around their top-left corner, as on the server. */
-export function seatPoint(o: RoomObject, s: Seat): { x: number; y: number } {
+export function seatPoint(o: RoomObject, s: Pick<Seat, 'relX' | 'relY'>): { x: number; y: number } {
   const a = ((o.rotation || 0) * Math.PI) / 180;
   return { x: o.x + s.relX * Math.cos(a) - s.relY * Math.sin(a), y: o.y + s.relX * Math.sin(a) + s.relY * Math.cos(a) };
 }
@@ -22,6 +23,7 @@ export const PIECES: { type: ObjectType; name: string; seats: number; label: str
   { type: 'mandap_or_focal', name: 'Mandap', seats: 0, label: 'Mandap' },
   { type: 'entrance', name: 'Entrance', seats: 0, label: 'Entrance' },
   { type: 'exit', name: 'Exit', seats: 0, label: 'Exit' },
+  { type: 'restroom', name: 'Restroom', seats: 0, label: 'Restroom' },
   { type: 'aisle', name: 'Walkway', seats: 0, label: 'Walkway' },
   { type: 'buffet', name: 'Food counter', seats: 0, label: 'Food' },
   { type: 'heater', name: 'Heater', seats: 0, label: 'Heater' },
@@ -31,7 +33,7 @@ export const PIECES: { type: ObjectType; name: string; seats: number; label: str
 
 const FIXED: Partial<Record<ObjectType, [number, number]>> = {
   stage: [340, 84], mandap_or_focal: [200, 120], entrance: [160, 44], exit: [110, 44], aisle: [56, 240], buffet: [180, 60],
-  heater: [34, 34], comfort_zone: [300, 220], parking_zone: [220, 120],
+  restroom: [130, 80], heater: [34, 34], comfort_zone: [300, 220], parking_zone: [220, 120],
 };
 
 /** A piece sized to its chairs. Chairs that already exist keep their ID, so the people in them stay put. */
@@ -78,6 +80,13 @@ export function newPiece(type: ObjectType, room: Room): RoomObject {
   return { ...sized, ...freeSpot(room, sized) };
 }
 
+/** The room with these pieces in it, made larger if they need the space. */
+export const withObjects = (room: Room, objects: RoomObject[]): Room => ({
+  ...room, objects,
+  canvasHeight: Math.max(room.canvasHeight, ...objects.map((o) => o.y + o.height + 20)),
+  canvasWidth: Math.max(room.canvasWidth, ...objects.map((o) => o.x + o.width + 20)),
+});
+
 /** The first gap big enough for the piece, or a fresh strip along the bottom. */
 function freeSpot(room: Room, piece: RoomObject): { x: number; y: number } {
   for (let y = 130; y + piece.height < room.canvasHeight - 20; y += 30) {
@@ -112,3 +121,37 @@ export function hash(text: string): number {
 /** Members of one family wear the same colour, so it is easy to see that they sit together. */
 export const CLOTHES = ['#4B7A63', '#C4675B', '#CF8F3F', '#5A6EA0', '#8A6BB0', '#2F7F86', '#A9587C', '#7C8C3B', '#B0703F', '#40608A'];
 export const clothesOf = (family: string) => CLOTHES[hash(family) % CLOTHES.length];
+
+/** Guests with the same key are one family, as on the server. */
+export const familyOf = (g: Pick<Guest, 'guestId'> & Partial<Guest>) => g.familyGroupId || g.familyGroupName || g.guestId;
+
+/** What a guest looks like. The same person always looks the same, in 2D and in 3D. */
+export interface Look { age: Age; gender: Gender | null; wheelchair: boolean; host: boolean; skin: string; hair: string; clothes: string }
+const SKIN = ['#F0C8A8', '#E0AC84', '#C98F68', '#A8714C', '#84553A'];
+const HAIR = ['#1F1B18', '#2C211C', '#3F2C22'];
+export function lookOf(g: Pick<Guest, 'guestId' | 'ageCategory' | 'gender' | 'requiresAccessibleSeat'> & Partial<Guest>, host = !!g.isCloseFamily): Look {
+  const h = hash(g.guestId);
+  const age = g.ageCategory ?? 'adult';
+  return {
+    age, gender: g.gender ?? null, wheelchair: g.requiresAccessibleSeat, host, skin: SKIN[h % SKIN.length],
+    hair: age === 'elderly' ? ['#E4E4E2', '#C9CACA', '#B4B6B8'][h % 3] : HAIR[h % HAIR.length], clothes: clothesOf(familyOf(g)),
+  };
+}
+export const kindOf = (g: Pick<Guest, 'ageCategory' | 'gender'>) => (g.gender ? GENDERS[g.ageCategory ?? 'adult'][g.gender] : AGES[g.ageCategory ?? 'adult']);
+
+/** Families of the hosts: marking one person counts for everyone in the family. */
+export const hostFamilies = (guests: Iterable<Guest>) => new Set([...guests].filter((g) => g.isCloseFamily || g.category.trim().toLowerCase() === 'vip').map(familyOf));
+
+/** The middle of the stage, where the couple sits. */
+export function stageOf(room: Room): { x: number; y: number } | null {
+  const s = room.objects.find((o) => o.type === 'mandap_or_focal') ?? room.objects.find((o) => o.type === 'stage');
+  if (!s) return null;
+  const a = ((s.rotation || 0) * Math.PI) / 180;
+  return { x: s.x + (s.width / 2) * Math.cos(a) - (s.height / 2) * Math.sin(a), y: s.y + (s.width / 2) * Math.sin(a) + (s.height / 2) * Math.cos(a) };
+}
+
+/** The bride and groom, drawn on the stage. */
+export const COUPLE: Look[] = [
+  { age: 'adult', gender: 'female', wheelchair: false, host: true, skin: '#E0AC84', hair: '#1F1B18', clothes: '#B3261E' },
+  { age: 'adult', gender: 'male', wheelchair: false, host: true, skin: '#C98F68', hair: '#1F1B18', clothes: '#D8B25A' },
+];

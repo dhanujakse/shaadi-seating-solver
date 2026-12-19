@@ -5,12 +5,11 @@ optimizer cannot hide itself: every plan is checked by this separate code before
 """
 from __future__ import annotations
 
-import math
-from typing import Dict, Iterable, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Dict, Iterable, List, Optional, Set
 
-from ..models import ConflictItem, Event, Guest, Layout, LayoutObject, PlanProblem, PlanStatus, SeatNode, ValidateMoveResponse
-
-WARM = {"indoor", "covered", "sheltered", "heated"}
+from ..models import CLOSE_FAMILY, ConflictItem, Event, Guest, Layout, LayoutObject, PlanProblem, PlanStatus, RuleSide, SeatRule, ValidateMoveResponse
+from .places import WARM, Places
 
 
 def status_for(guest: Guest, event_id: str) -> str:
@@ -27,13 +26,72 @@ def guests_to_seat(guests: Iterable[Guest], event: Event) -> List[Guest]:
     return [g for g in guests if wanted(g)]
 
 
-def seat_position(obj: LayoutObject, seat: SeatNode) -> Tuple[float, float]:
-    """Where a chair really is on the floor, including the table's rotation."""
-    a = math.radians(obj.rotation or 0)
+def family_key(g: Guest) -> str:
+    """Guests with the same key are one family."""
+    return g.familyGroupId or g.familyGroupName or g.guestId
+
+
+def seat_facts(g: Guest) -> tuple:
+    """Everything about a guest, apart from their answer, that decides where they should sit."""
     return (
-        obj.x + seat.relX * math.cos(a) - seat.relY * math.sin(a),
-        obj.y + seat.relX * math.sin(a) + seat.relY * math.cos(a),
+        family_key(g), g.category.strip().lower() == "vip", g.isCloseFamily, g.ageCategory or "adult", g.requiresAccessibleSeat,
+        g.comfortPreferences, sorted(g.incompatibleGuestIds), sorted(g.preferredCompanionIds),
     )
+
+
+def needs_restroom(g: Guest) -> bool:
+    return g.requiresAccessibleSeat or g.comfortPreferences.preferNearRestroom
+
+
+def host_families(guests: Iterable[Guest]) -> Set[str]:
+    """Close family of the couple, and VIP guests. Marking one person counts for the whole family."""
+    return {family_key(g) for g in guests if g.isCloseFamily or g.category.strip().lower() == "vip"}
+
+
+@dataclass
+class OwnRule:
+    """One of the organizer's own rules, with the people it is about today."""
+
+    rule: SeatRule
+    who: Set[str]
+    other: Set[str]
+    name: str
+    other_name: str = ""
+
+
+def own_rules(event: Event, guests: List[Guest]) -> List[OwnRule]:
+    if not event.rules:
+        return []
+    close = {family_key(g) for g in guests if g.isCloseFamily}
+
+    def people(side: RuleSide) -> Set[str]:
+        if side.kind == "family":
+            return {g.guestId for g in guests if family_key(g) == side.value}
+        if side.value == CLOSE_FAMILY:
+            return {g.guestId for g in guests if family_key(g) in close}
+        return {g.guestId for g in guests if g.category.strip().casefold() == side.value.strip().casefold()}
+
+    def name(side: RuleSide) -> str:
+        if side.kind == "group":
+            return "Close family" if side.value == CLOSE_FAMILY else side.value
+        return next((g.familyGroupName or g.name for g in guests if family_key(g) == side.value), "A family that has left the list")
+
+    out = []
+    for r in event.rules:
+        who, other = people(r.who), people(r.other) if r.other else set()
+        both = who & other  # nobody can be kept apart from themselves
+        out.append(OwnRule(r, who - both, other - both, name(r.who), name(r.other) if r.other else ""))
+    return out
+
+
+def kept_tables(own: List[OwnRule], layout: Layout) -> Dict[str, List[OwnRule]]:
+    """Tables that only certain people may use. Rules for a table that was removed, or for nobody, do not count."""
+    there = {t.objectId for t in tables_of(layout)}
+    out: Dict[str, List[OwnRule]] = {}
+    for r in own:
+        if r.rule.kind == "table" and r.who and r.rule.tableId in there:
+            out.setdefault(r.rule.tableId, []).append(r)  # type: ignore[arg-type]
+    return out
 
 
 def separated_pairs(guests: Iterable[Guest]) -> set:
@@ -54,6 +112,7 @@ def check(layout: Layout, guests: List[Guest], event: Event, assignments: Dict[s
     people = {g.guestId: g for g in guests}
     seats = {s.seatId: (o, s) for o in layout.objects for s in o.seats}
     out: List[ConflictItem] = []
+    places = Places(layout)
     seen: Dict[str, str] = {}
     at_table: Dict[str, List[str]] = {}
 
@@ -86,6 +145,10 @@ def check(layout: Layout, guests: List[Guest], event: Event, assignments: Dict[s
             add("hard", "RESERVED_SEAT_CONFLICT", f"Chair {seat.label} is reserved for {holder.name}.", [gid, holder.guestId], obj)
         if guest.requiresAccessibleSeat and not seat.isAccessible:
             add("hard", "ACCESSIBILITY_VIOLATION", f"{name} needs a wheelchair-friendly seat, but {seat.label} is not one.", [gid], obj)
+        elif guest.requiresAccessibleSeat and not places.near_door[places.index[obj.objectId]]:
+            add("warning", "FAR_FROM_ENTRANCE", f"{name} cannot walk far, and {obj.label} is a long way from the entrance.", [gid], obj)
+        if guest.ageCategory == "elderly" and seat_id in places.busy:
+            add("warning", "BUSY_SPOT", f"People rush past this chair, which can be tiring for a senior like {name}.", [gid], obj)
         if guest.comfortPreferences.preferSheltered and obj.comfortType not in WARM:
             add("warning", "WARM_SEAT_WANTED", f"{name} asked for a warm seat, but {obj.label} is in the open.", [gid], obj)
 
@@ -93,6 +156,25 @@ def check(layout: Layout, guests: List[Guest], event: Event, assignments: Dict[s
         here = at_table.get(obj.objectId, [])
         if len(here) > capacity_of(obj):
             add("hard", "CAPACITY_EXCEEDED", f"{obj.label} has {len(here)} people but only {capacity_of(obj)} chairs.", here, obj)
+
+    own = own_rules(event, guests)
+    for oid, rules_ in kept_tables(own, layout).items():
+        obj = next(o for o in layout.objects if o.objectId == oid)
+        names = " and ".join(r.name for r in rules_)
+        held = {s.reservedForGuestId for s in obj.seats}  # one reserved chair for a person is stronger than a whole table for a group
+        for gid in at_table.get(oid, []):
+            if gid in people and gid not in held and not any(gid in r.who for r in rules_):
+                add("hard", "TABLE_KEPT", f"{obj.label} is kept for {names}, but {people[gid].name} sits there.", [gid], obj)
+    for r in own:
+        if r.rule.kind != "apart":
+            continue
+        for obj in layout.objects:
+            here = at_table.get(obj.objectId, [])
+            a, b = [g for g in here if g in r.who], [g for g in here if g in r.other]
+            if a and b:
+                few = min(a, b, key=len)
+                names = ", ".join(people[g].name for g in few[:3]) + ("…" if len(few) > 3 else "")
+                add("hard", "KEPT_APART", f"{r.name} and {r.other_name} must not share a table, but {names} {'is' if len(few) == 1 else 'are'} with them at {obj.label}.", few, obj)
 
     table_of = {gid: seats[s][0] for gid, s in seen.items()}
     for a, b in sorted(separated_pairs(guests)):
@@ -124,6 +206,12 @@ def preflight(layout: Layout, guests: List[Guest], event: Event) -> List[PlanPro
             code="NOT_ENOUGH_SEATS", canAutoFix=True,
             message=f"{len(people)} guests are coming but there are only {total} chairs. You need {short} more.",
         ))
+    open_to_all = closed_out(layout, guests, event)
+    if not problems and open_to_all.short:
+        problems.append(PlanProblem(
+            code="NOT_ENOUGH_SEATS", canAutoFix=True,
+            message=f"{open_to_all.names} {'is' if open_to_all.tables == 1 else 'are'} kept for certain guests, so the others have {open_to_all.short} chairs too few.",
+        ))
     need = [g for g in people if g.requiresAccessibleSeat]
     have = sum(s.isAccessible for t in tables for s in t.seats)
     if have < len(need):
@@ -132,6 +220,28 @@ def preflight(layout: Layout, guests: List[Guest], event: Event) -> List[PlanPro
             message=f"{len(need)} guests need a wheelchair-friendly seat but only {have} chairs are marked that way.",
         ))
     return problems
+
+
+@dataclass
+class ClosedOut:
+    """What kept tables mean for everybody who may not sit there."""
+
+    short: int = 0             # chairs missing for them
+    accessible_held: int = 0   # wheelchair-friendly chairs they cannot use
+    tables: int = 0
+    names: str = ""
+
+
+def closed_out(layout: Layout, guests: List[Guest], event: Event) -> ClosedOut:
+    kept = kept_tables(own_rules(event, guests), layout)
+    if not kept:
+        return ClosedOut()
+    inside = {g for rules_ in kept.values() for r in rules_ for g in r.who}
+    reserved = {s.reservedForGuestId for o in layout.objects if o.objectId in kept for s in o.seats}
+    outside = sum(g.guestId not in inside and g.guestId not in reserved for g in guests_to_seat(guests, event))
+    free = sum(capacity_of(t) for t in tables_of(layout) if t.objectId not in kept)
+    mine = [t for t in tables_of(layout) if t.objectId in kept]
+    return ClosedOut(max(0, outside - free), sum(s.isAccessible for t in mine for s in t.seats), len(mine), " and ".join(t.label for t in mine))
 
 
 def plan_status(layout: Layout, guests: List[Guest], event: Event) -> PlanStatus:

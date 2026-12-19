@@ -1,19 +1,21 @@
 """Shapes of everything the API accepts, stores and returns. Mirrors frontend/src/types.ts."""
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, AliasChoices, BaseModel, Field, field_validator, model_validator
 
 ComfortZoneType = Literal["indoor", "outdoor_exposed", "covered", "sheltered", "heated", "wind_exposed", "protected_route"]
 AttendanceStatus = Literal["expected", "confirmed", "declined", "not_responded", "manually_estimated"]
 VehicleMode = Literal["car", "two_wheeler", "bus", "taxi", "other", "none"]
 AgeCategory = Literal["adult", "elderly", "child"]
+Gender = Literal["female", "male"]  # optional, only used to draw the guest
 VenueType = Literal["marriage_hall", "banquet_hall", "outdoor_lawn", "garden", "community_hall", "open_air", "multi_area", "custom"]
 TemplateType = Literal["two_block", "round_table", "long_table", "u_shape", "semi_circular", "lounge", "mixed"]
 ObjectType = Literal[
     "chair", "round_table", "rect_table", "square_table", "sofa", "armchair", "stage", "aisle", "buffet",
-    "entrance", "exit", "parking_zone", "comfort_zone", "heater", "mandap_or_focal",
+    "entrance", "exit", "parking_zone", "comfort_zone", "heater", "mandap_or_focal", "restroom",
 ]
 Day = Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")]
 Clock = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
@@ -26,6 +28,9 @@ def _clean_name(value: str) -> str:
     if not value.strip():
         raise ValueError("Please enter a name.")
     return value.strip()
+
+
+GuestSource = Literal["ask", "list"]  # guests answer an invitation themselves, or the organizer has a finished list
 
 
 # ── Weddings ──────────────────────────────────────────────────────────────────
@@ -41,6 +46,7 @@ class WeddingCreate(BaseModel):
     customGroupLabels: List[Short] = Field(
         default_factory=lambda: ["Bride's side", "Groom's side", "Friends", "Colleagues", "VIP"], max_length=30
     )
+    guestSource: GuestSource = "ask"
 
     @model_validator(mode="after")
     def _dates_in_order(self):
@@ -59,6 +65,7 @@ class WeddingUpdate(BaseModel):
     description: Optional[str] = None
     inviteMessage: Optional[str] = None
     customGroupLabels: Optional[List[str]] = None
+    guestSource: Optional[GuestSource] = None
 
 
 class Wedding(WeddingCreate):
@@ -101,12 +108,79 @@ class EventDuplicateRequest(BaseModel):
     copyGuestList: bool = True
 
 
+Level = Literal["off", "low", "normal", "high"]
+
+
+class Priorities(BaseModel):
+    """How hard the planner tries. Safety rules are never traded away."""
+
+    familyTogether: Level = "normal"
+    warmSeats: Level = "normal"
+    shortWalk: Level = "normal"  # seniors: near the entrance or stage, and away from the rush
+    hostsNearStage: Level = "normal"
+    keepSeats: Level = "normal"
+
+
+class RuleSide(BaseModel):
+    """Who a rule is about: everyone in a group (such as "Friends"), or one family."""
+
+    kind: Literal["group", "family"]
+    value: Annotated[str, Field(min_length=1, max_length=120)]  # a group name, CLOSE_FAMILY, or the key of a family
+
+
+CLOSE_FAMILY = "@close"  # the group of families marked as close family of the couple
+
+
+class SeatRule(BaseModel):
+    """A rule the organizer adds. It is put together from choices, because a planner cannot follow free text.
+
+    near:     sit near the stage, the entrance or a restroom   (as far as possible)
+    together: two families at the same table                   (as far as possible)
+    apart:    never at the same table                          (always)
+    table:    nobody else sits at this table                   (always)
+    """
+
+    ruleId: Short
+    kind: Literal["near", "together", "apart", "table"]
+    who: RuleSide
+    other: Optional[RuleSide] = None
+    place: Optional[Literal["stage", "entrance", "restroom"]] = None
+    tableId: Optional[Short] = None
+
+    @model_validator(mode="after")
+    def _complete(self):
+        if self.kind == "near" and not self.place:
+            raise ValueError("Please choose where they should sit.")
+        if self.kind == "table" and not self.tableId:
+            raise ValueError("Please choose a table.")
+        if self.kind in ("apart", "together"):
+            if not self.other:
+                raise ValueError("Please choose two groups or families.")
+            if self.other == self.who:
+                raise ValueError("Please choose two different groups or families.")
+            if self.kind == "together" and (self.who.kind, self.other.kind) != ("family", "family"):
+                raise ValueError("Only two families can share a table. A whole group is too large.")
+        return self
+
+
+class EventRules(BaseModel):
+    """The list of seating rules, looked at and saved by the organizer."""
+
+    priorities: Priorities = Field(default_factory=Priorities)
+    rules: List[SeatRule] = Field(default_factory=list, max_length=30)
+
+
 class Event(EventCreate):
     eventId: str
     weddingId: str
     status: Literal["draft", "optimized", "published"] = "draft"
     publishedVersion: int = 0
     publishedAt: Optional[str] = None
+    arrangedAt: str = ""  # when seats were last planned; guests changed after this may need another chair
+    priorities: Priorities = Field(default_factory=Priorities)  # as the organizer last chose them
+    rules: List[SeatRule] = Field(default_factory=list)  # the organizer's own, on top of the standard ones
+    rulesAt: str = ""  # when those last changed, so people already seated may need another chair
+    rulesCheckedAt: str = ""  # when the organizer last looked through the rules
     createdAt: str
     updatedAt: str
 
@@ -116,6 +190,10 @@ class ComfortPreferences(BaseModel):
     preferSheltered: bool = False
     preferShortWalk: bool = False
     preferNearIndoor: bool = False
+    # These three are set by the organizer, without having to say why
+    preferNearRestroom: bool = False
+    preferNearEntrance: bool = False
+    preferNearStage: bool = False
 
 
 class GuestCreate(BaseModel):
@@ -126,6 +204,8 @@ class GuestCreate(BaseModel):
     category: Short = "Family"
     relationship: Optional[Annotated[str, Field(max_length=60)]] = None
     ageCategory: Optional[AgeCategory] = None
+    gender: Optional[Gender] = None
+    isCloseFamily: bool = False  # the couple's hosts; one person counts for their whole family
     requiresAccessibleSeat: bool = False
     accessibilityNotes: Optional[Annotated[str, Field(max_length=300)]] = None
     comfortPreferences: ComfortPreferences = Field(default_factory=ComfortPreferences)
@@ -136,12 +216,21 @@ class GuestCreate(BaseModel):
 
 
 class GuestNew(GuestCreate):
+    allowDuplicate: bool = False  # the organizer says this is a different person with the same name
     attendingStatus: AttendanceStatus = "confirmed"  # the organizer adds people they know are coming
+    answers: Dict[str, AttendanceStatus] = Field(default_factory=dict)  # for single events, where it differs
+
+
+class GuestRow(GuestCreate):
+    allowDuplicate: bool = False
 
 
 class GuestBulkCreate(BaseModel):
-    guests: List[GuestCreate] = Field(..., min_length=1, max_length=1000)
+    """People who are on the list already are not added again."""
+
+    guests: List[GuestRow] = Field(..., min_length=1, max_length=1000)
     attendingStatus: AttendanceStatus = "confirmed"
+    answers: Dict[str, AttendanceStatus] = Field(default_factory=dict)
 
 
 class GuestUpdate(BaseModel):
@@ -152,11 +241,38 @@ class GuestUpdate(BaseModel):
     category: Optional[str] = None
     relationship: Optional[str] = None
     ageCategory: Optional[AgeCategory] = None
+    gender: Optional[Gender] = None
+    isCloseFamily: Optional[bool] = None
     requiresAccessibleSeat: Optional[bool] = None
     accessibilityNotes: Optional[str] = None
     comfortPreferences: Optional[ComfortPreferences] = None
     incompatibleGuestIds: Optional[List[str]] = None
     preferredCompanionIds: Optional[List[str]] = None
+
+
+class GuestDetails(BaseModel):
+    """What the organizer tells us about one guest after the list is in. Only the fields that are sent change."""
+
+    guestId: str
+    category: Optional[Short] = None
+    isCloseFamily: Optional[bool] = None
+    requiresAccessibleSeat: Optional[bool] = None
+    preferNearRestroom: Optional[bool] = None
+    preferNearEntrance: Optional[bool] = None
+    preferNearStage: Optional[bool] = None
+
+
+class GuestDetailsUpdate(BaseModel):
+    updates: List[GuestDetails] = Field(..., min_length=1, max_length=200)
+
+
+class SamePair(BaseModel):
+    a: str
+    b: str
+
+
+class SamePairs(BaseModel):
+    pairs: List[SamePair] = Field(..., min_length=1, max_length=500)
 
 
 class Attendance(BaseModel):
@@ -173,6 +289,8 @@ class Guest(GuestCreate):
     weddingId: str
     partyId: Optional[str] = None
     attendance: Dict[str, Attendance] = Field(default_factory=dict)
+    notSameAs: List[str] = Field(default_factory=list)  # guests with the same name who are somebody else
+    changedAt: str = ""  # when the family, age or needs last changed: anything that decides where they sit
     createdAt: str
 
 
@@ -204,6 +322,7 @@ class Attendee(BaseModel):
     guestId: Optional[str] = None  # set when an existing reply is edited
     name: str = Field(..., min_length=1, max_length=120)
     ageCategory: AgeCategory = "adult"
+    gender: Optional[Gender] = None
     relationship: Optional[Annotated[str, Field(max_length=60)]] = None
     requiresAccessibleSeat: bool = False
     accessibilityNotes: Optional[Annotated[str, Field(max_length=300)]] = None
@@ -334,6 +453,7 @@ class LayoutObject(BaseModel):
     zoneId: Optional[str] = None
     comfortType: ComfortZoneType = "indoor"
     capacity: int = Field(default=0, ge=0, le=100)
+    wheelchairFriendly: bool = False  # restrooms only: a wide door, no steps, rails to hold
     seats: List[SeatNode] = Field(default_factory=list, max_length=100)
     metadata: Dict[str, Any] = Field(default_factory=dict, max_length=10)
 
@@ -347,6 +467,7 @@ class Layout(BaseModel):
     templateUsed: Optional[str] = None
     objects: List[LayoutObject] = Field(default_factory=list)
     assignments: Dict[str, str] = Field(default_factory=dict)  # seatId -> guestId
+    restroomsAt: str = ""  # when a restroom was last added, moved or changed
     version: int = 1
     updatedAt: str
 
@@ -444,22 +565,10 @@ class ParkingAnalysis(BaseModel):
 
 
 # ── Seating plans ─────────────────────────────────────────────────────────────
-Level = Literal["off", "low", "normal", "high"]
-
-
-class Priorities(BaseModel):
-    """How hard the planner tries. Safety rules are never traded away."""
-
-    familyTogether: Level = "normal"
-    warmSeats: Level = "normal"
-    shortWalk: Level = "normal"
-    keepSeats: Level = "normal"
-
-
 class OptimizationRequest(BaseModel):
     preserveExisting: bool = True
     maxTimeSeconds: float = Field(default=6.0, ge=1.0, le=30.0)
-    priorities: Priorities = Field(default_factory=Priorities)
+    priorities: Optional[Priorities] = None  # empty means: as chosen last time
 
 
 class OptimizationAssignment(BaseModel):
@@ -495,6 +604,36 @@ class PlanProblem(BaseModel):
     canAutoFix: bool = False
 
 
+class RuleMiss(BaseModel):
+    guestId: str
+    name: str
+    table: str
+    text: str
+
+
+class RuleResult(BaseModel):
+    """One line of the rule check. Numbers match docs/hall-seating-rules.pdf."""
+
+    rule: int
+    text: str
+    met: int
+    total: int
+    missed: List[RuleMiss] = Field(default_factory=list)
+
+
+class Reason(BaseModel):
+    rule: int
+    ok: bool
+    text: str
+
+
+class WhyHere(BaseModel):
+    guestId: str
+    seated: bool
+    summary: str
+    reasons: List[Reason] = Field(default_factory=list)
+
+
 class OptimizationResult(BaseModel):
     resultId: str
     eventId: str
@@ -504,6 +643,8 @@ class OptimizationResult(BaseModel):
     assignments: List[OptimizationAssignment] = Field(default_factory=list)
     unassignedGuests: List[Dict[str, Any]] = Field(default_factory=list)
     movedGuests: List[MovedGuest] = Field(default_factory=list)
+    newlySeated: List[MovedGuest] = Field(default_factory=list)  # had no chair before
+    stillOpen: List[str] = Field(default_factory=list)  # what could not be improved for the guests who changed
     tableOccupancy: List[TableOccupancy] = Field(default_factory=list)
     hardViolations: List[ConflictItem] = Field(default_factory=list)
     softSatisfactionPercent: float = 0.0
@@ -529,6 +670,15 @@ class Job(BaseModel):
     startedAt: int = 0  # epoch seconds
 
 
+class SeatChange(BaseModel):
+    """One guest whose seat no longer fits the guest list."""
+
+    guestId: str
+    name: str
+    code: Literal["NO_CHAIR", "NOT_COMING", "NO_REPLY", "RULE", "NEW_NEEDS"]
+    text: str
+
+
 class PlanStatus(BaseModel):
     canPublish: bool
     problems: List[PlanProblem] = Field(default_factory=list)
@@ -537,22 +687,62 @@ class PlanStatus(BaseModel):
     waitingForReply: int = 0
     totalSeats: int = 0
     changedSincePublish: bool = False
+    changes: List[SeatChange] = Field(default_factory=list)  # the first few; changeCount has them all
+    changeCount: int = 0
+    warnings: List[str] = Field(default_factory=list)  # worth knowing, but they do not stop the plan
 
 
 # ── Accounts ──────────────────────────────────────────────────────────────────
+def _clean_email(value: str) -> str:
+    value = value.strip().lower()
+    if not re.fullmatch(r"[^@\s#]+@[^@\s#]+\.[^@\s#]+", value):
+        raise ValueError("Please enter a valid email address.")
+    return value
+
+
+def _strong_password(value: str) -> str:
+    """The same five rules the sign-up page shows while you type."""
+    if len(value) < 12 or not all(re.search(p, value) for p in (r"[A-Z]", r"[a-z]", r"\d", r"[^A-Za-z0-9]")):
+        raise ValueError("The password needs at least 12 characters, with a capital letter, a small letter, a number and a symbol.")
+    return value
+
+
+Email = Annotated[str, Field(max_length=200), AfterValidator(_clean_email)]
+NewPassword = Annotated[str, Field(max_length=200), AfterValidator(_strong_password)]
+
+
 class RegisterRequest(BaseModel):
-    name: str = Field(..., min_length=2, max_length=100)
-    username: str = Field(..., min_length=3, max_length=100, pattern=r"^[A-Za-z0-9._@+-]+$")
-    password: str = Field(..., min_length=8, max_length=200)
+    fullName: str = Field(..., min_length=2, max_length=100)
+    email: Email
+    password: NewPassword
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(..., min_length=1, max_length=100)
+    """Organizers sign in with their email, couples with the username they were given."""
+    username: str = Field(..., min_length=1, max_length=200, validation_alias=AliasChoices("username", "email"))
     password: str = Field(..., min_length=1, max_length=200)
+    rememberMe: bool = False
+
+
+class EmailRequest(BaseModel):
+    email: Email
+
+
+class ResetPasswordRequest(BaseModel):
+    email: Email
+    otp: str = Field(..., pattern=r"^\d{6}$")
+    newPassword: NewPassword
+
+
+class GoogleReturn(BaseModel):
+    code: str = Field(..., min_length=1, max_length=2000)
+    state: str = Field(..., min_length=1, max_length=2000)
+    rememberMe: bool = False
 
 
 class CoupleLoginRequest(BaseModel):
-    username: str = Field(..., min_length=3, max_length=100, pattern=r"^[A-Za-z0-9._@+-]+$")
+    # No @, so that a couple's login can never take the place of somebody's email account
+    username: str = Field(..., min_length=3, max_length=100, pattern=r"^[A-Za-z0-9._+-]+$")
 
 
 class User(BaseModel):
@@ -560,7 +750,8 @@ class User(BaseModel):
     name: str
     role: Literal["organizer", "couple"]
     weddingId: Optional[str] = None  # a couple belongs to exactly one wedding
-    passwordHash: str
+    passwordHash: str  # empty for people who only use Google
+    emailVerified: bool = False  # true once Google or a code sent by email has proved who owns the address
     stamp: str  # changes with the password, which signs out old sessions
     failedLogins: int = 0
     lockedUntil: int = 0

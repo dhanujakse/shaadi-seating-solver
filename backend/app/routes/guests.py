@@ -4,26 +4,35 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 
-from .. import ids
+from .. import guest_file, ids, same
 from ..access import current_user, event_or_404, found, merged, my_wedding, our_wedding, stop
 from ..models import (
     Attendance, AttendanceBulkUpdate, ComfortPreferences, Event, EventGuest, FamilyRegistration, FamilyReply, Guest, GuestBulkCreate,
-    GuestNew, GuestUpdate, Party, RsvpSubmit, User, Wedding,
+    GuestDetails, GuestDetailsUpdate, GuestNew, GuestUpdate, Layout, Party, RsvpSubmit, SamePairs, User, Wedding,
 )
 from ..repo import repo
 from ..security import link_is_valid, link_target, make_link
+from ..solver.rules import family_key, seat_facts
 
 router = APIRouter(prefix="/api", tags=["guests"])
 
 
 # ── Guest list (organizer) ────────────────────────────────────────────────────
-def _new_guest(body: Any, wid: str, status: str, events: List[Event]) -> Guest:
+def _new_guest(body: Any, wid: str, status: str, answers: Dict[str, str], events: List[Event]) -> Guest:
     now = ids.now_iso()
-    data = body.model_dump(exclude={"attendingStatus"})
-    replies = {} if status == "expected" else {ev.eventId: Attendance(attendingStatus=status, updatedAt=now) for ev in events}  # type: ignore[arg-type]
+    data = body.model_dump(exclude={"attendingStatus", "answers", "allowDuplicate"})
+    if not answers.keys() <= {ev.eventId for ev in events}:
+        raise stop(422, "One of those events no longer exists. Please reload the page.", "INVALID")
+    each = {ev.eventId: answers.get(ev.eventId, status) for ev in events}
+    replies = {eid: Attendance(attendingStatus=s, updatedAt=now) for eid, s in each.items() if s != "expected"}  # type: ignore[arg-type]
     return Guest(**data, guestId=ids.new_id(wid, "g"), weddingId=wid, attendance=replies, createdAt=now)
+
+
+def _noted(new: Guest, old: Guest) -> Guest:
+    """Remembers when something changed that decides where this guest should sit."""
+    return new if seat_facts(new) == seat_facts(old) else new.model_copy(update={"changedAt": ids.now_iso()})
 
 
 def _check_guest_ids(wid: str, *lists: Optional[List[str]]) -> None:
@@ -40,24 +49,189 @@ def list_guests(wedding: Wedding = Depends(my_wedding)) -> List[Guest]:
 @router.post("/weddings/{wedding_id}/guests", status_code=201)
 def create_guest(body: GuestNew, wedding: Wedding = Depends(my_wedding)) -> Guest:
     _check_guest_ids(wedding.weddingId, body.incompatibleGuestIds, body.preferredCompanionIds)
-    guest = _new_guest(body, wedding.weddingId, body.attendingStatus, repo.list_events(wedding.weddingId))
+    twins = same.Known(repo.list_guests(wedding.weddingId)).all(body.name, body.familyGroupName)
+    if twins and not body.allowDuplicate:
+        raise stop(409, f"{twins[0].name}{f' ({twins[0].familyGroupName})' if twins[0].familyGroupName else ''} is already on your list.", "DUPLICATE")
+    guest = _new_guest(body, wedding.weddingId, body.attendingStatus, body.answers, repo.list_events(wedding.weddingId))
+    guest.notSameAs = [g.guestId for g in twins]
     repo.save_guests([guest])
     return guest
 
 
 @router.post("/weddings/{wedding_id}/guests/bulk", status_code=201)
-def create_guests(body: GuestBulkCreate, wedding: Wedding = Depends(my_wedding)) -> List[Guest]:
-    events = repo.list_events(wedding.weddingId)
+def create_guests(body: GuestBulkCreate, wedding: Wedding = Depends(my_wedding)) -> Dict[str, Any]:
+    """Adds a whole list. Whoever is on the list already is kept as one person and only brought up to date."""
+    events, guests = repo.list_events(wedding.weddingId), repo.list_guests(wedding.weddingId)
     _check_guest_ids(wedding.weddingId, *[g.incompatibleGuestIds for g in body.guests])
-    guests = [_new_guest(g, wedding.weddingId, body.attendingStatus, events) for g in body.guests]
-    repo.save_guests(guests)
-    return guests
+    known = same.Known(guests)
+    household = {g.familyGroupName: g.familyGroupId for g in guests if g.familyGroupName and g.familyGroupId}
+    added: List[Guest] = []
+    already = changed = 0
+    for row in body.guests:
+        twins = known.all(row.name, row.familyGroupName)
+        if twins and not row.allowDuplicate:
+            already += 1
+            changed += _bring_up_to_date(twins[0], row) if twins[0] not in added else 0
+            continue
+        new = _new_guest(row, wedding.weddingId, body.attendingStatus, body.answers, events)
+        new.notSameAs = [g.guestId for g in twins]
+        new.familyGroupId = new.familyGroupId or household.get(new.familyGroupName)
+        added.append(new)
+        known.add(new)
+    repo.save_guests(added)
+    return {"added": len(added), "already": already, "changed": changed}
+
+
+def _bring_up_to_date(old: Guest, row: Any) -> bool:
+    """A newer list may correct an age or a family. What a family told us themselves is left alone."""
+    def edit(g: Guest) -> Guest:
+        changes: Dict[str, Any] = {"phone": g.phone or row.phone}
+        if not g.partyId:
+            changes["ageCategory"] = row.ageCategory or g.ageCategory
+            if not g.familyGroupId and row.familyGroupName:
+                changes["familyGroupName"] = row.familyGroupName
+        return _noted(g.model_copy(update=changes), g)
+
+    if edit(old) == old:
+        return False
+    repo.update_guest(old.guestId, edit)
+    return True
+
+
+# ── The guest list as a file ──────────────────────────────────────────────────
+async def _file(request: Request) -> bytes:
+    """The file as it is, without keeping more of it than a guest list can need."""
+    raw = b""
+    async for part in request.stream():
+        raw += part
+        if len(raw) > guest_file.MAX_BYTES:
+            raise stop(413, "This file is too large. Please use our empty file and fill in only the guests.", "WRONG_FILE")
+    return raw
+
+
+@router.get("/weddings/{wedding_id}/guests/empty-file")
+def empty_file(kind: str = "xlsx", _: Wedding = Depends(my_wedding)) -> Response:
+    if kind == "csv":
+        return Response(guest_file.blank_csv(), media_type="text/csv; charset=utf-8")
+    return Response(guest_file.blank_xlsx(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@router.post("/weddings/{wedding_id}/guests/check-file")
+def check_file(wedding: Wedding = Depends(my_wedding), raw: bytes = Depends(_file)) -> Dict[str, Any]:
+    """Reads an uploaded list and says what is in it, what is wrong, and who is on the list already. Saves nothing."""
+    try:
+        return guest_file.read(raw, repo.list_guests(wedding.weddingId))
+    except guest_file.WrongFile as err:
+        raise stop(422, str(err), "WRONG_FILE") from None
+
+
+# ── Who the guests are, filled in after the list is there ─────────────────────
+@router.patch("/weddings/{wedding_id}/guests")
+def tell_about_guests(body: GuestDetailsUpdate, wedding: Wedding = Depends(my_wedding)) -> List[Guest]:
+    out = []
+    for u in body.updates:
+        if ids.wedding_of(u.guestId) != wedding.weddingId:
+            raise stop(404, "That guest no longer exists.", "NOT_FOUND")
+
+        def edit(g: Guest, u: GuestDetails = u) -> Guest:
+            sent = u.model_dump(exclude_none=True, exclude={"guestId"})
+            wishes = {k: sent.pop(k) for k in [*sent] if k.startswith("prefer")}
+            return _noted(g.model_copy(update={**sent, "comfortPreferences": g.comfortPreferences.model_copy(update=wishes)}), g)
+
+        saved = repo.update_guest(u.guestId, edit)
+        if saved:  # removed on another screen in the meantime: the others are still saved
+            out.append(saved)
+    return out
+
+
+# ── The same person twice ─────────────────────────────────────────────────────
+@router.get("/weddings/{wedding_id}/duplicates")
+def list_duplicates(wedding: Wedding = Depends(my_wedding)) -> List[Dict[str, Any]]:
+    show = lambda g: {"guestId": g.guestId, "name": g.name, "familyGroupName": g.familyGroupName, "ageCategory": g.ageCategory, "replied": bool(g.partyId)}  # noqa: E731
+    return [{"keep": show(a), "drop": show(b), "sure": sure} for a, b, sure in same.pairs(repo.list_guests(wedding.weddingId))]
+
+
+@router.post("/weddings/{wedding_id}/duplicates/different")
+def not_the_same(body: SamePairs, wedding: Wedding = Depends(my_wedding)) -> List[Dict[str, Any]]:
+    for p in body.pairs:
+        if ids.wedding_of(p.a) == wedding.weddingId:
+            repo.update_guest(p.a, lambda g, other=p.b: g.model_copy(update={"notSameAs": [*dict.fromkeys([*g.notSameAs, other])][-50:]}))
+    return list_duplicates(wedding)
+
+
+@router.post("/weddings/{wedding_id}/duplicates/join")
+def join_duplicates(body: SamePairs, wedding: Wedding = Depends(my_wedding)) -> List[Dict[str, Any]]:
+    """Makes one person of two. The chair, the rules and the wishes of both are kept."""
+    wid = wedding.weddingId
+    people = {g.guestId: g for g in repo.list_guests(wid)}
+    known = {(a.guestId, b.guestId): (a, b) for a, b, _ in same.pairs([*people.values()])}
+    instead: Dict[str, str] = {}  # removed guest -> who they are now
+    family_now: Dict[str, Tuple[str, Optional[str]]] = {}  # family of the removed guest -> family of the kept one
+    changed: Dict[str, Guest] = {}
+    for p in body.pairs:
+        keep, drop = known.get((p.a, p.b)) or known.get((p.b, p.a)) or (None, None)
+        if not keep or not drop or {keep.guestId, drop.guestId} & instead.keys():
+            continue  # already joined, or somebody changed a name meanwhile
+        if keep.partyId and drop.partyId:
+            raise stop(409, f"{keep.name} was sent in two replies. Please remove one of them on the Invitation page.", "TWO_REPLIES")
+        keep, drop = changed.get(keep.guestId, keep), changed.get(drop.guestId, drop)
+        instead[drop.guestId] = keep.guestId
+        changed[keep.guestId] = same.joined(keep, drop)
+        if keep.familyGroupId:
+            family_now[family_key(drop)] = (keep.familyGroupId, keep.familyGroupName)
+    if not instead:
+        return list_duplicates(wedding)
+
+    swap = lambda names: [*dict.fromkeys(instead.get(i, i) for i in names)]  # noqa: E731
+    for g in people.values():
+        if g.guestId in instead:
+            continue
+        now = changed.get(g.guestId, g)
+        # The rest of that family, for example children who were only on the uploaded list, stays with them
+        if not now.partyId and family_key(now) in family_now and g.guestId not in changed:
+            fid, name = family_now[family_key(now)]
+            now = now.model_copy(update={"familyGroupId": fid, "familyGroupName": name, "changedAt": ids.now_iso()})
+        lists = {f: [i for i in swap(getattr(now, f)) if i != g.guestId] for f in ("incompatibleGuestIds", "preferredCompanionIds")}
+        if any(getattr(now, f) != v for f, v in lists.items()):
+            now = now.model_copy(update=lists)
+        if now != g:
+            changed[g.guestId] = now
+    _replace_in_rooms(wid, instead, {old: new for old, (new, _) in family_now.items()})
+    for gid, now in changed.items():  # answers may have come in since we looked, so those are taken from the stored record
+        repo.update_guest(gid, lambda cur, now=now, was=people[gid]: now.model_copy(update={"attendance": {**now.attendance, **{e: a for e, a in cur.attendance.items() if a != was.attendance.get(e)}}}))
+    repo.delete_guests(wid, [*instead])
+    repo.audit(wid, wedding.ownerId, f"joined {len(instead)} duplicate guests")
+    return list_duplicates(wedding)
+
+
+def _replace_in_rooms(wid: str, instead: Dict[str, str], families: Dict[str, str]) -> None:
+    """Chairs, reserved chairs and the organizer's own rules now name the person or family that was kept."""
+    def edit(room: Layout) -> Layout:
+        seated: Dict[str, str] = {}
+        for seat, gid in sorted(room.assignments.items(), key=lambda x: x[1] in instead):  # their own chair first
+            who = instead.get(gid, gid)
+            if who not in seated.values():
+                seated[seat] = who
+        objects = [o.model_copy(update={"seats": [s.model_copy(update={"reservedForGuestId": instead.get(s.reservedForGuestId or "", s.reservedForGuestId)}) for s in o.seats]}) for o in room.objects]
+        return room.model_copy(update={"assignments": seated, "objects": objects})
+
+    for ev in repo.list_events(wid):
+        room = repo.get_layout(ev.eventId)
+        if room and (instead.keys() & room.assignments.values() or any(s.reservedForGuestId in instead for o in room.objects for s in o.seats)):
+            repo.update_layout(ev.eventId, edit)
+        if any(side and side.kind == "family" and side.value in families for r in ev.rules for side in (r.who, r.other)):
+            new = [r.model_dump() for r in ev.rules]
+            for r in new:
+                for side in (r["who"], r["other"]):
+                    if side and side["kind"] == "family":
+                        side["value"] = families.get(side["value"], side["value"])
+            repo.update_event(ev.eventId, rules=[r for r in new if r["who"] != r["other"]])
 
 
 @router.patch("/guests/{guest_id}")
 def update_guest(guest_id: str, body: GuestUpdate, wedding: Wedding = Depends(my_wedding)) -> Guest:
     _check_guest_ids(wedding.weddingId, body.incompatibleGuestIds, body.preferredCompanionIds)
-    return found(repo.update_guest(guest_id, lambda g: merged(Guest, g, body)), "guest")
+    return found(repo.update_guest(guest_id, lambda g: _noted(merged(Guest, g, body), g)), "guest")
 
 
 @router.delete("/guests/{guest_id}")
@@ -222,16 +396,20 @@ def _apply_reply(party: Party, body: FamilyReply, existing: Dict[str, Guest]) ->
             status = "confirmed" if body.attending and eid in chosen else "declined"
             replies[eid] = Attendance(attendingStatus=status, seatingNotes=replies[eid].seatingNotes if eid in replies else None, updatedAt=now)  # type: ignore[arg-type]
         senior = a.ageCategory == "elderly"
-        guests.append(Guest(**{
-            **base, "partyId": party.partyId, "name": a.name, "ageCategory": a.ageCategory,
+        guest = Guest(**{
+            **base, "partyId": party.partyId, "name": a.name, "ageCategory": a.ageCategory, "gender": a.gender,
             "relationship": "Main guest" if i == 0 else a.relationship, "phone": body.contactPhone if i == 0 else None,
             "requiresAccessibleSeat": a.requiresAccessibleSeat, "accessibilityNotes": a.accessibilityNotes,
             # Each family shares an ID so the planner keeps them together, unless they say it does not matter
             "familyGroupId": party.partyId if body.preferences.familyTogether else None,
             "familyGroupName": f"{surname} & family" if len(body.attendees) > 1 else None,
-            "comfortPreferences": ComfortPreferences(preferSheltered=body.preferences.warmZone or senior, preferShortWalk=senior),
+            "comfortPreferences": ComfortPreferences(
+                preferSheltered=body.preferences.warmZone or senior, preferShortWalk=senior,
+                **{k: bool(old and getattr(old.comfortPreferences, k)) for k in ("preferNearRestroom", "preferNearEntrance", "preferNearStage")},  # the organizer's notes stay
+            ),
             "attendance": replies,
-        }))
+        })
+        guests.append(_noted(guest, old) if old else guest)
     updated = party.model_copy(update={
         "primaryGuest": surname, "attending": body.attending, "eventIds": [e.eventId for e in events if e.eventId in chosen] if body.attending else [],
         "contactPhone": body.contactPhone, "guestIds": [g.guestId for g in guests], "vehicle": body.vehicle, "preferences": body.preferences,
@@ -282,7 +460,7 @@ def read_reply(token: str) -> Dict[str, Any]:
         "reply": FamilyReply(
             attending=party.attending, eventIds=party.eventIds, contactPhone=party.contactPhone, vehicle=party.vehicle, preferences=party.preferences,
             separationRequest=party.separationRequest,
-            attendees=[{k: getattr(g, k) for k in ("guestId", "name", "relationship", "requiresAccessibleSeat", "accessibilityNotes")} | {"ageCategory": g.ageCategory or "adult"} for g in members],  # type: ignore[misc]
+            attendees=[{k: getattr(g, k) for k in ("guestId", "name", "gender", "relationship", "requiresAccessibleSeat", "accessibilityNotes")} | {"ageCategory": g.ageCategory or "adult"} for g in members],  # type: ignore[misc]
         ) if members else None,
     }
 

@@ -3,25 +3,40 @@ export type ComfortType = 'indoor' | 'outdoor_exposed' | 'covered' | 'sheltered'
 export type Answer = 'expected' | 'confirmed' | 'declined' | 'not_responded' | 'manually_estimated';
 export type VehicleMode = 'car' | 'two_wheeler' | 'bus' | 'taxi' | 'other' | 'none';
 export type Age = 'adult' | 'elderly' | 'child';
+export type Gender = 'female' | 'male';
 export type TemplateType = 'two_block' | 'round_table' | 'long_table' | 'u_shape' | 'semi_circular' | 'lounge' | 'mixed';
 export type ObjectType =
   | 'chair' | 'round_table' | 'rect_table' | 'square_table' | 'sofa' | 'armchair' | 'stage' | 'aisle' | 'buffet'
-  | 'entrance' | 'exit' | 'parking_zone' | 'comfort_zone' | 'heater' | 'mandap_or_focal';
+  | 'entrance' | 'exit' | 'parking_zone' | 'comfort_zone' | 'heater' | 'mandap_or_focal' | 'restroom';
 export type Level = 'off' | 'low' | 'normal' | 'high';
 
 export interface User { username: string; name: string; role: 'organizer' | 'couple'; weddingId: string | null }
+/** The sign-in pages ask for isVerified. It is always true: nobody has to confirm their email before starting. */
+export interface AuthUser extends User { isVerified?: true }
+export interface SignInWays { googleOAuthConfigured: boolean; emailOtpConfigured: boolean }
 export interface Session { token: string; user: User; weddingId?: string }
 
+/** Do guests answer an invitation, or does the organizer have a finished list? */
+export type GuestSource = 'ask' | 'list';
 export interface Wedding {
   weddingId: string; name: string; coupleOrFamilyNames: string | null; startDate: string; endDate: string; organizerName: string;
   organizerEmail: string | null; description: string | null; inviteMessage: string | null; customGroupLabels: string[];
+  guestSource: GuestSource;
 }
 
 export interface EventItem {
   eventId: string; weddingId: string; name: string; eventType: string; date: string; startTime: string; endTime: string;
   description: string | null; venueId: string | null; expectedAttendance: number; rsvpEnabled: boolean; seatUnconfirmed: boolean;
   status: 'draft' | 'optimized' | 'published'; publishedVersion: number; publishedAt: string | null;
+  priorities?: Priorities; rules?: SeatRule[]; rulesCheckedAt?: string;
 }
+
+export type Place = 'stage' | 'entrance' | 'restroom';
+/** A whole group, such as "Friends" or CLOSE_FAMILY, or one family. */
+export interface RuleSide { kind: 'group' | 'family'; value: string }
+export const CLOSE_FAMILY = '@close';
+/** A rule the organizer adds. near and together are tried, apart and table always hold. */
+export interface SeatRule { ruleId: string; kind: 'near' | 'together' | 'apart' | 'table'; who: RuleSide; other?: RuleSide | null; place?: Place | null; tableId?: string | null }
 
 export interface ParkingCapacity { car: number; twoWheeler: number; bus: number; van: number; accessible: number; vip: number; valet: number; overflow: number }
 
@@ -32,10 +47,16 @@ export interface Venue {
 
 export interface Guest {
   guestId: string; weddingId: string; partyId: string | null; name: string; phone: string | null; familyGroupId: string | null;
-  familyGroupName: string | null; category: string; relationship: string | null; ageCategory: Age | null; requiresAccessibleSeat: boolean;
-  accessibilityNotes: string | null; comfortPreferences: { preferSheltered: boolean; preferShortWalk: boolean; preferNearIndoor: boolean };
+  familyGroupName: string | null; category: string; relationship: string | null; ageCategory: Age | null; gender: Gender | null;
+  isCloseFamily: boolean; requiresAccessibleSeat: boolean; accessibilityNotes: string | null; comfortPreferences: { preferSheltered: boolean; preferShortWalk: boolean; preferNearIndoor: boolean; preferNearRestroom?: boolean; preferNearEntrance?: boolean; preferNearStage?: boolean };
   incompatibleGuestIds: string[]; preferredCompanionIds: string[];
   attendance: Record<string, { attendingStatus: Answer; vehicleMode: VehicleMode | null; seatingNotes: string | null }>;
+}
+
+/** The made-up guests in the home page pictures. */
+export interface DemoGuest {
+  guestId: string; weddingId: string; name: string; familyGroupId?: string; familyGroupName?: string; category: string; ageCategory?: Age;
+  requiresAccessibleSeat: boolean; comfortPreferences: Guest['comfortPreferences']; incompatibleGuestIds: string[]; preferredCompanionIds: string[]; createdAt: string;
 }
 
 export interface Party {
@@ -46,7 +67,7 @@ export interface Party {
 
 export interface PartyVehicle { mode: VehicleMode; count: number; parkingRequired: boolean; accessibleTransport: boolean }
 export interface Attendee {
-  guestId?: string | null; name: string; ageCategory: Age; relationship?: string | null; requiresAccessibleSeat: boolean; accessibilityNotes?: string | null;
+  guestId?: string | null; name: string; ageCategory: Age; gender?: Gender | null; relationship?: string | null; requiresAccessibleSeat: boolean; accessibilityNotes?: string | null;
 }
 export interface FamilyReply {
   attending: boolean; eventIds: string[]; contactPhone: string | null; attendees: Attendee[]; vehicle: PartyVehicle;
@@ -59,7 +80,7 @@ export interface Receipt { reference: string; primaryGuest: string; attending: b
 export interface Seat { seatId: string; label: string; relX: number; relY: number; isAccessible: boolean; reservedForGuestId?: string | null }
 export interface RoomObject {
   objectId: string; type: ObjectType; label: string; x: number; y: number; width: number; height: number; rotation: number;
-  comfortType: ComfortType; capacity: number; seats: Seat[]; zoneId?: string | null; metadata?: Record<string, unknown>;
+  comfortType: ComfortType; capacity: number; wheelchairFriendly?: boolean; seats: Seat[]; zoneId?: string | null; metadata?: Record<string, unknown>;
 }
 export interface Room {
   eventId: string; canvasWidth: number; canvasHeight: number; templateUsed: string | null; objects: RoomObject[];
@@ -69,15 +90,22 @@ export interface RoomVersion { versionId: string; versionNumber: number; note: s
 
 export interface Conflict { severity: 'hard' | 'soft' | 'warning'; code: string; message: string; guestIds: string[] }
 export interface Problem { code: string; message: string; guests: string[]; canAutoFix: boolean }
+/** One line of the rule check, and why one guest sits where they do. Rule numbers are those of docs/hall-seating-rules.pdf. */
+export interface RuleResult { rule: number; text: string; met: number; total: number; missed: { guestId: string; name: string; table: string; text: string }[] }
+export interface WhyHere { guestId: string; seated: boolean; summary: string; reasons: { rule: number; ok: boolean; text: string }[] }
+/** One guest whose seat no longer fits the guest list. */
+export interface SeatChange { guestId: string; name: string; code: 'NO_CHAIR' | 'NOT_COMING' | 'NO_REPLY' | 'RULE' | 'NEW_NEEDS'; text: string }
 export interface PlanStatus {
+  changes?: SeatChange[]; changeCount?: number; warnings?: string[];
   canPublish: boolean; problems: Problem[]; seated: number; toSeat: number; waitingForReply: number; totalSeats: number; changedSincePublish: boolean;
 }
+interface Moved { guestId: string; name: string; fromTable: string; toTable: string }
 export interface PlanResult {
-  status: 'OPTIMAL' | 'FEASIBLE' | 'INFEASIBLE' | 'UNKNOWN'; problems: Problem[]; movedGuests: { guestId: string; name: string; fromTable: string; toTable: string }[];
+  status: 'OPTIMAL' | 'FEASIBLE' | 'INFEASIBLE' | 'UNKNOWN'; problems: Problem[]; movedGuests: Moved[]; newlySeated: Moved[]; stillOpen: string[];
   explanations: string[]; totalGuests: number; assignedCount: number; guestsMovedCount: number; solveDurationMs: number;
 }
 export interface Job { jobId: string; status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'; step: string; error: string | null; result: PlanResult | null }
-export interface Priorities { familyTogether: Level; warmSeats: Level; shortWalk: Level; keepSeats: Level }
+export interface Priorities { familyTogether: Level; warmSeats: Level; shortWalk: Level; hostsNearStage: Level; keepSeats: Level }
 
 export interface Vehicles { cars: number; twoWheelers: number; buses: number; vans: number; accessibleNeeded: number; vipNeeded: number }
 export interface ParkingConfig { vehicleEstimates: Vehicles; useRsvpVehicleData: boolean; notes: string | null }
@@ -89,15 +117,25 @@ export interface ParkingAnalysis {
 
 export interface PlanSheet {
   wedding: { name: string; coupleNames: string | null }; event: { eventId: string; name: string; date: string; startTime: string; endTime: string };
+  restrooms?: { label: string; wheelchairFriendly: boolean; closest: string[] }[];
   venue: { name: string; address: string | null } | null; seated: number; published: boolean; publishedAt: string | null;
   tables: { objectId: string; label: string; capacity: number; warm: boolean; guests: { name: string; family: string | null; seat: string; accessible: boolean; age: Age | null }[] }[];
 }
 
 export interface EventRow {
-  event: EventItem; people: { confirmed: number; declined: number; waiting: number }; ages: Record<Age, number>;
+  event: EventItem; people: { confirmed: number; declined: number; waiting: number }; ages: Record<Age, number>; agesWaiting?: Record<Age, number>;
   accessible: { needed: number; available: number }; vehicles: Vehicles; totalSeats: number; toSeat: number; plan: PlanStatus | null;
 }
 export interface Overview {
   wedding: Wedding; events: EventRow[]; venues: Venue[]; totalGuests: number; totalFamilies: number;
+  untoldFamilies?: number; duplicates?: number; // only for the organizer
   steps: { key: string; title: string; hint: string; done: boolean; link: string }[];
 }
+
+/** What an uploaded guest list holds, before anything is saved. */
+export interface ListRow { row: number; name: string; familyGroupName: string | null; ageCategory: Age; match: { guestId: string; name: string; familyGroupName: string | null } | null }
+export interface CheckedList { rows: ListRow[]; errors: string[]; errorCount: number; notes: string[] }
+export interface GuestDetails { guestId: string; category?: string; isCloseFamily?: boolean; requiresAccessibleSeat?: boolean; preferNearRestroom?: boolean; preferNearEntrance?: boolean; preferNearStage?: boolean }
+interface Listed { guestId: string; name: string; familyGroupName: string | null; ageCategory: Age | null; replied: boolean }
+/** Two entries in the guest list that may be one person. */
+export interface TwicePair { keep: Listed; drop: Listed; sure: boolean }

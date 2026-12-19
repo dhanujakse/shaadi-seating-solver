@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 SESSION_SECONDS = 12 * 3600
+REMEMBERED_SECONDS = 30 * 86400  # when somebody ticks "Remember me on this device"
 DATA_DIR = Path(os.getenv("LOCAL_DATA_DIR") or Path(__file__).resolve().parents[2] / ".data")
 
 
@@ -64,21 +65,34 @@ def new_passcode() -> str:
 
 
 # ── Login sessions ────────────────────────────────────────────────────────────
-def make_session(username: str, stamp: str) -> Dict[str, Any]:
-    expires = int(time.time()) + SESSION_SECONDS
-    body = _b64(json.dumps({"u": username, "s": stamp, "x": expires}).encode())
-    return {"token": f"{body}.{_b64(_mac('session', body, 32))}", "expiresAt": expires}
+def make_session(username: str, stamp: str, remember: bool = False) -> Dict[str, Any]:
+    expires = int(time.time()) + (REMEMBERED_SECONDS if remember else SESSION_SECONDS)
+    return {"token": sign("session", {"u": username, "s": stamp, "x": expires}), "expiresAt": expires}
 
 
 def read_session(token: str) -> Optional[Dict[str, Any]]:
+    return unsign("session", token)
+
+
+def sign(purpose: str, data: Dict[str, Any]) -> str:
+    """A note only this server can write. data["x"] is when it stops being valid."""
+    body = _b64(json.dumps(data).encode())
+    return f"{body}.{_b64(_mac(purpose, body, 32))}"
+
+
+def unsign(purpose: str, token: str) -> Optional[Dict[str, Any]]:
     try:
         body, sig = token.split(".")
-        if not hmac.compare_digest(_unb64(sig), _mac("session", body, 32)):
+        if not hmac.compare_digest(_unb64(sig), _mac(purpose, body, 32)):
             return None
         data = json.loads(_unb64(body))
         return data if data["x"] > time.time() else None
     except (ValueError, KeyError, TypeError):
         return None
+
+
+def code_hash(email: str, code: str) -> str:
+    return _b64(_mac("email-code", f"{email}|{code}", 32))
 
 
 # ── Secret links ──────────────────────────────────────────────────────────────

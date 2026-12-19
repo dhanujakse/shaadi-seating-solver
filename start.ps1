@@ -17,12 +17,12 @@ if (-not (Test-Path $python)) {
     Write-Host 'First start: preparing Python. This takes a few minutes, once.'
     python -m venv .venv
 }
-& $python -c "import sys; from importlib.util import find_spec as f; sys.exit(any(f(m) is None for m in ('fastapi', 'uvicorn', 'ortools', 'mangum')))"
+& $python -c "import sys; from importlib.util import find_spec as f; sys.exit(any(f(m) is None for m in ('fastapi', 'uvicorn', 'ortools', 'mangum', 'openpyxl', 'defusedxml')))"
 if ($LASTEXITCODE -ne 0) {
     & $python -m pip install -q -r backend\requirements-dev.txt
     if ($LASTEXITCODE -ne 0) { throw 'The Python packages could not be installed.' }
 }
-if (-not (Test-Path 'frontend\node_modules\qrcode.react')) {
+if (-not (Test-Path 'frontend\node_modules\framer-motion') -or -not (Test-Path 'frontend\node_modules\qrcode.react')) {
     Write-Host 'Preparing the website.'
     npm --prefix frontend ci
     if ($LASTEXITCODE -ne 0) { throw 'The website packages could not be installed.' }

@@ -14,10 +14,61 @@
   }
 }
 
-/* Guests glide from the door, or from their old chair, to their seat */
-.person { transition: transform 1.1s cubic-bezier(0.22, 1, 0.36, 1); }
-.person-arriving { animation: arrive 0.9s cubic-bezier(0.22, 1, 0.36, 1) both; }
-@keyframes arrive { from { transform: var(--door); opacity: 0.4; } }
+/* ── Home page and sign-in pages ─────────────────────────────────────────────
+   Their own headings and movements, kept exactly as they were designed. */
+@layer base {
+  .front h1, .front h2, .front h3, .font-serif-display {
+    font-family: 'Cormorant Garamond', Georgia, serif;
+    letter-spacing: -0.02em;
+    font-variant-numeric: normal;
+  }
+  .front h1, .front h2, .front h3 { line-height: inherit; }
+  html:has(.front) { scroll-behavior: smooth; }
+  html:has(.front)::-webkit-scrollbar { width: 8px; height: 8px; }
+  html:has(.front)::-webkit-scrollbar-track { background: #F2ECE0; }
+  html:has(.front)::-webkit-scrollbar-thumb { background: #C6BBA4; border-radius: 999px; }
+  html:has(.front)::-webkit-scrollbar-thumb:hover { background: #193B2D; }
+}
+@keyframes garlandSway { 0%, 100% { transform: rotate(-1.6deg); } 50% { transform: rotate(1.6deg); } }
+@keyframes petalFall {
+  0% { transform: translate3d(0, -40px, 0) rotate(0deg); opacity: 0; }
+  12% { opacity: 0.85; }
+  85% { opacity: 0.78; }
+  100% { transform: translate3d(38px, 640px, 0) rotate(220deg); opacity: 0; }
+}
+@keyframes deepamGlow { 0%, 100% { opacity: 0.55; transform: scale(1); } 50% { opacity: 0.82; transform: scale(1.08); } }
+@keyframes gentleFadeUp { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+.animate-garland-sway { transform-origin: top center; animation: garlandSway 6.5s ease-in-out infinite; }
+.animate-garland-sway-slow { transform-origin: top center; animation: garlandSway 8.2s ease-in-out infinite reverse; }
+.animate-deepam-glow { animation: deepamGlow 3.6s ease-in-out infinite; }
+.animate-hero-enter { animation: gentleFadeUp 0.75s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.animate-petal { animation-name: petalFall; animation-timing-function: linear; animation-iteration-count: infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .animate-garland-sway, .animate-garland-sway-slow, .animate-deepam-glow, .animate-hero-enter, .animate-petal { animation: none !important; }
+  html:has(.front) { scroll-behavior: auto; }
+}
+
+/* Something the organizer has to act on: about one slow blink a second. White words stay readable on both colours. */
+@keyframes blink { 50% { background-color: #B3541E; box-shadow: 0 0 0 7px rgba(179, 84, 30, 0.28); } }
+@keyframes blink-dot { 50% { opacity: 0.35; } }
+.blink { animation: blink 1.2s ease-in-out infinite; }
+.blink-dot { animation: blink-dot 1.2s ease-in-out infinite; }
+.blink:hover, .blink:focus-visible { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .blink { animation: none; box-shadow: 0 0 0 4px #C6A66A; } .blink-dot { animation: none; } }
+
+/* The way to the restroom, moving towards it */
+@keyframes way { to { stroke-dashoffset: -26; } }
+.way { animation: way 1.1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .way { animation: none; } }
+
+/* Guests walking to their seat: the path itself is set in RoomMap, these are the steps */
+.person { transition: opacity 0.25s; }
+.walker { animation: bob 0.28s ease-in-out infinite alternate; }
+.walker .leg { transform-box: fill-box; transform-origin: top center; animation: step 0.28s ease-in-out infinite alternate; }
+.walker .leg-b { animation-direction: alternate-reverse; }
+.walker .stick { transform-box: fill-box; transform-origin: top center; animation: step 0.56s ease-in-out infinite alternate; }
+@keyframes step { from { transform: rotate(24deg); } to { transform: rotate(-24deg); } }
+@keyframes bob { to { translate: 0 -1.4px; } }
 
 @keyframes rise { from { opacity: 0; transform: translateY(14px); } }
 .rise { animation: rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) both; }
@@ -25,7 +76,7 @@
 .sway { transform-origin: top center; animation: sway 7s ease-in-out infinite; }
 
 @media (prefers-reduced-motion: reduce) {
-  .person, .person-arriving, .rise, .sway { transition: none; animation: none; }
+  .person, .rise, .sway { transition: none; animation: none; }
 }
 
 @media print {

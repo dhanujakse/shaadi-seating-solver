@@ -15,11 +15,15 @@ FAMILIES = [
     "Nair", "Iyer", "Sharma", "Patel", "Reddy", "Khan", "Fernandes", "Das", "Singh", "Menon", "Gupta", "Pillai", "Qureshi",
     "Joshi", "Mathew", "Rao", "Bose", "Kulkarni", "Gill", "Verma", "Subramanian", "Thomas", "Chopra", "Banerjee", "Shetty",
 ]
-FIRST = [
-    "Aarav", "Ananya", "Arjun", "Diya", "Farhan", "Grace", "Harpreet", "Ishaan", "Jaya", "Kabir", "Kavita", "Lakshmi", "Manoj",
-    "Meera", "Neha", "Nikhil", "Omar", "Pooja", "Priyanka", "Raghav", "Rahul", "Ritu", "Rohan", "Sana", "Sanjay", "Shreya",
-    "Simran", "Suresh", "Tara", "Uma", "Varun", "Vikram", "Yusuf", "Zoya", "Deepak", "Divya", "Gopal", "Leela", "Mohan", "Nisha",
+WOMEN = [
+    "Ananya", "Diya", "Grace", "Harpreet", "Jaya", "Kavita", "Lakshmi", "Meera", "Neha", "Pooja", "Priyanka", "Ritu", "Sana", "Shreya",
+    "Simran", "Tara", "Uma", "Zoya", "Divya", "Leela", "Nisha",
 ]
+MEN = [
+    "Aarav", "Arjun", "Farhan", "Ishaan", "Kabir", "Manoj", "Nikhil", "Omar", "Raghav", "Rahul", "Rohan", "Sanjay", "Suresh", "Varun",
+    "Vikram", "Yusuf", "Deepak", "Gopal", "Mohan",
+]
+CLOSE_FAMILY = (2, 8, 16, 24, 31)  # these families host the wedding and sit near the stage
 
 
 def create_sample_wedding(repo: Repo, owner: str, organizer_name: str) -> Wedding:
@@ -61,13 +65,14 @@ def create_sample_wedding(repo: Repo, owner: str, organizer_name: str) -> Weddin
             if answer:
                 replies[reception.eventId] = Attendance(attendingStatus=answer, updatedAt=now)  # type: ignore[arg-type]
                 replies[sangeet.eventId] = Attendance(attendingStatus=answer if number % 3 == 0 else "declined", updatedAt=now)  # type: ignore[arg-type]
-            first = rnd.choice([f for f in FIRST if f"{f} {surname}" not in {g.name for g in family}])
+            first = rnd.choice([f for f in WOMEN + MEN if f"{f} {surname}" not in {g.name for g in family}])
             family.append(Guest(
                 guestId=new_id(wid, "g"), weddingId=wid, partyId=pid if answer else None, name=f"{first} {surname}",
                 familyGroupId=pid, familyGroupName=f"{surname} family", category=rnd.choice(["Bride's side", "Groom's side", "Friends"]) if m == 0 else family[0].category,
                 relationship="Family head" if m == 0 else None, ageCategory=age,  # type: ignore[arg-type]
+                gender="female" if first in WOMEN else "male", isCloseFamily=m == 0 and number in CLOSE_FAMILY,
                 requiresAccessibleSeat=age == "elderly" and rnd.random() < 0.3,
-                comfortPreferences=ComfortPreferences(preferSheltered=age == "elderly"), attendance=replies, createdAt=now,
+                comfortPreferences=ComfortPreferences(preferSheltered=age == "elderly", preferShortWalk=age == "elderly"), attendance=replies, createdAt=now,
             ))
         guests += family
         if answer:

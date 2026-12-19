@@ -1,17 +1,23 @@
 import React, { Suspense, lazy } from 'react';
-import { BrowserRouter, Navigate, Outlet, Route, Routes, useOutletContext } from 'react-router-dom';
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation, useOutletContext } from 'react-router-dom';
 import { getSession } from './api';
-import { Button, Loading, TalkProvider } from './components/ui';
+import { Button, Loading, TalkProvider } from './components/kit';
+import { AuthProvider } from './context/AuthContext';
 
 // Each screen is downloaded when it is first opened, so a guest's phone only loads the reply form
 const AppShell = lazy(() => import('./components/AppShell'));
-const Landing = lazy(() => import('./pages/Landing'));
+const HomePage = lazy(() => import('./pages/HomePage'));
+const SignInPage = lazy(() => import('./pages/SignInPage'));
+const RegisterPage = lazy(() => import('./pages/RegisterPage'));
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'));
+const GoogleCallbackPage = lazy(() => import('./pages/GoogleCallbackPage'));
 const Login = lazy(() => import('./pages/Login'));
 const Weddings = lazy(() => import('./pages/Weddings'));
 const WeddingHome = lazy(() => import('./pages/WeddingHome'));
 const Events = lazy(() => import('./pages/Events'));
 const Invitation = lazy(() => import('./pages/Invitation'));
 const Guests = lazy(() => import('./pages/Guests'));
+const AboutGuests = lazy(() => import('./pages/AboutGuests'));
 const Seating = lazy(() => import('./pages/Seating'));
 const Plan = lazy(() => import('./pages/Plan'));
 const Parking = lazy(() => import('./pages/Parking'));
@@ -19,10 +25,16 @@ const Settings = lazy(() => import('./pages/Settings'));
 const Reply = lazy(() => import('./pages/Reply'));
 const PersonalReply = lazy(() => import('./pages/PersonalReply'));
 
+/** The home page and the sign-in pages share one look, set under .front in index.css. */
+function Front() {
+  return <AuthProvider><div className="front"><Outlet /></div></AuthProvider>;
+}
+
 /** Only chooses which screens to show. The server checks every request on its own. */
 function SignedIn({ only }: { only?: 'organizer' }) {
   const session = getSession();
-  if (!session) return <Navigate to="/login" replace />;
+  const location = useLocation();
+  if (!session) return <Navigate to="/signin" state={{ from: location }} replace />;
   if (only && session.user.role !== only) return <Navigate to={`/app/weddings/${session.user.weddingId}`} replace />;
   return <Outlet />;
 }
@@ -49,7 +61,13 @@ export default function App() {
         <BrowserRouter>
           <Suspense fallback={<Loading />}>
             <Routes>
-              <Route path="/" element={<Landing />} />
+              <Route element={<Front />}>
+                <Route path="/" element={<HomePage />} />
+                <Route path="/signin" element={<SignInPage />} />
+                <Route path="/register" element={<RegisterPage />} />
+                <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+                <Route path="/auth/google/callback" element={<GoogleCallbackPage />} />
+              </Route>
               <Route path="/login" element={<Login />} />
               <Route path="/invite/:token" element={<Reply key="new" />} />
               <Route path="/reply/:token" element={<Reply key="change" change />} />
@@ -66,6 +84,7 @@ export default function App() {
                   <Route element={<OrganizerPages />}>
                     <Route path="events" element={<Events />} />
                     <Route path="guests" element={<Guests />} />
+                    <Route path="guests/about" element={<AboutGuests />} />
                     <Route path="events/:eventId/seating" element={<Seating />} />
                     <Route path="settings" element={<Settings />} />
                   </Route>

@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { CalendarPlus, Copy, MapPin, Plus, X } from 'lucide-react';
 import { api } from '../api';
-import { Button, Card, Check, Choice, Input, Loading, Notice, TextArea } from '../components/ui';
-import { AGES, copyText, messageOf, niceDate, niceDays, niceTime, useAction } from '../lib';
+import { Button, Card, Check, Choice, Input, Loading, Notice, TextArea } from '../components/kit';
+import { AGES, GENDERS, copyText, messageOf, niceDate, niceDays, niceTime, useAction } from '../lib';
 import { uid } from '../room';
-import type { Age, Attendee, FamilyReply, PublicEvent, PublicWedding, Receipt, VehicleMode } from '../types';
+import type { Age, Attendee, FamilyReply, Gender, PublicEvent, PublicWedding, Receipt, VehicleMode } from '../types';
 
 const person = (): Attendee => ({ name: '', ageCategory: 'adult', requiresAccessibleSeat: false });
 const EMPTY: FamilyReply = {
@@ -144,6 +144,7 @@ export default function Reply({ change = false }: { change?: boolean }) {
                             {i > 0 && <Button variant="ghost" aria-label={`Remove ${a.name || `person ${i + 1}`}`} onClick={() => set({ attendees: form.attendees.filter((_, j) => j !== i) })}><X className="h-5 w-5" /></Button>}
                           </div>
                           <Choice value={a.ageCategory} options={(Object.keys(AGES) as Age[]).map((value) => ({ value, label: AGES[value] }))} onChange={(ageCategory) => setPerson(i, { ageCategory })} />
+                          <Choice label="For the seating picture (optional)" value={a.gender ?? null} options={(['female', 'male'] as Gender[]).map((value) => ({ value, label: GENDERS[a.ageCategory][value] }))} onChange={(gender) => setPerson(i, { gender })} />
                           <Check label="Uses a wheelchair or cannot manage steps" checked={a.requiresAccessibleSeat} onChange={(e) => setPerson(i, { requiresAccessibleSeat: e.target.checked })} />
                         </li>
                       ))}

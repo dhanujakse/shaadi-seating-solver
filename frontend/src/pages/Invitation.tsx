@@ -4,7 +4,8 @@ import { QRCodeCanvas } from 'qrcode.react';
 import { Copy, Download, ExternalLink, MessageCircle, Trash2 } from 'lucide-react';
 import { api, saveAs } from '../api';
 import { useWorkspace } from '../components/AppShell';
-import { Badge, Button, Card, Input, Loading, Notice, PageTitle, TextArea, useTalk } from '../components/ui';
+import SeatsBar from '../components/SeatsBar';
+import { Badge, Button, Card, Input, Loading, Notice, PageTitle, TextArea, useTalk } from '../components/kit';
 import { copyText, count, niceDays, phoneCannotOpen, shareOrigin, useAction, useLoad } from '../lib';
 import type { Party } from '../types';
 
@@ -47,6 +48,7 @@ export default function Invitation() {
   return (
     <>
       <PageTitle title="Invitation" hint="One QR code for everybody. Guests scan it, fill in one short form for the whole family, and appear in your guest list." />
+      <SeatsBar />
       {hidden && <div className="mb-5"><Notice tone="wait" title="Guests have nothing to reply to yet">{isCouple ? 'Your organizer still needs to add an event.' : <>Add an event and tick “Show on the invitation”. <Link className="underline" to={`/app/weddings/${wedding.weddingId}/events`}>Go to Events</Link></>}</Notice></div>}
       {phoneCannotOpen() && <div className="mb-5"><Notice tone="wait" title="This QR code only works on this computer for now">You are running the website at home. Put it online, or start it with <code>start.ps1 -Phone</code>, and phones will be able to open it.</Notice></div>}
 

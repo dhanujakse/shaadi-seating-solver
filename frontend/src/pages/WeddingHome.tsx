@@ -1,8 +1,10 @@
 import { Link } from 'react-router-dom';
-import { ArrowRight, Check as Tick, RefreshCw } from 'lucide-react';
+import { ArrowRight, Check as Tick, Copy, RefreshCw, UtensilsCrossed } from 'lucide-react';
 import { useWorkspace } from '../components/AppShell';
-import { Badge, Button, Card, Empty, PageTitle } from '../components/ui';
-import { count, niceDate, niceDays, niceTime, useAction } from '../lib';
+import ListedTwice from '../components/ListedTwice';
+import SeatsBar from '../components/SeatsBar';
+import { Badge, Button, Card, Empty, PageTitle } from '../components/kit';
+import { copyText, count, niceDate, niceDays, niceTime, useAction } from '../lib';
 import type { EventRow } from '../types';
 
 export default function WeddingHome() {
@@ -18,6 +20,8 @@ export default function WeddingHome() {
         <Button variant="secondary" size="sm" busy={busy === 'refresh'} onClick={() => run('refresh', reload)}><RefreshCw className="h-4 w-4" aria-hidden />Refresh</Button>
       </PageTitle>
 
+      <SeatsBar />
+      <ListedTwice onChanged={reload} />
       {!isCouple && next && (
         <section className="mb-8 rounded-2xl bg-[#193B2D] p-6 text-white sm:p-7">
           <p className="text-base text-[#DCE5D9]">Your next step</p>
@@ -82,11 +86,8 @@ function EventCard({ row, base, isCouple }: { row: EventRow; base: string; isCou
           </div>
         ))}
       </dl>
-      {people.confirmed > 0 && (
-        <p className="mt-3 text-base text-[#4D5A52]">
-          {[count(ages.adult, 'adult'), ages.elderly && count(ages.elderly, 'senior'), ages.child && count(ages.child, 'child', 'children'), accessible.needed && `${accessible.needed} need a wheelchair-friendly seat`, wheels && count(wheels, 'vehicle')].filter(Boolean).join(', ')}.
-        </p>
-      )}
+      {people.confirmed > 0 && (accessible.needed > 0 || wheels > 0) && <p className="mt-3 text-base text-[#4D5A52]">{[accessible.needed && `${accessible.needed} ${accessible.needed === 1 ? 'needs' : 'need'} a wheelchair-friendly seat`, wheels && count(wheels, 'vehicle')].filter(Boolean).join(', ')}.</p>}
+      {people.confirmed + people.waiting > 0 && <Food row={row} />}
 
       <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-[#EFE9DB] pt-4 text-base">
         {isCouple
@@ -99,5 +100,28 @@ function EventCard({ row, base, isCouple }: { row: EventRow; base: string; isCou
           )}
       </div>
     </Card>
+  );
+}
+
+/** How many people to cook for, so that nothing is wasted and nobody goes without. */
+function Food({ row: { event, ages, agesWaiting } }: { row: EventRow }) {
+  const { run } = useAction();
+  const adults = ages.adult + ages.elderly;
+  const more = agesWaiting ? { adults: agesWaiting.adult + agesWaiting.elderly, kids: agesWaiting.child } : { adults: 0, kids: 0 };
+  const total = adults + ages.child;
+  const most = total + more.adults + more.kids;
+  const both = (a: number, k: number) => `${count(a, 'adult')} and ${count(k, 'child', 'children')}`;
+  const sure = `${count(total, 'person', 'people')}: ${both(adults, ages.child)}${ages.elderly ? ` (${ages.elderly} of the adults ${ages.elderly === 1 ? 'is a senior' : 'are seniors'})` : ''}.`;
+  const open = most > total ? `${count(most - total, 'person has', 'people have')} not replied yet. If they all come: ${count(most, 'person', 'people')}, ${both(adults + more.adults, ages.child + more.kids)}.` : '';
+  const text = [`${event.name}, ${niceDate(event.date)}, ${niceTime(event.startTime)}`, `Food for ${sure}`, open].filter(Boolean).join('\n');
+  return (
+    <section aria-label={`Food for ${event.name}`} className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl bg-[#F8F5ED] p-4">
+      <UtensilsCrossed className="h-6 w-6 shrink-0 text-[#9F7B38]" aria-hidden />
+      <div className="min-w-0 flex-1 basis-64 text-base">
+        <p><strong>Food for {count(total, 'person', 'people')}:</strong> {sure.slice(sure.indexOf(':') + 2)}</p>
+        {open && <p className="text-[#4D5A52]">{open}</p>}
+      </div>
+      <Button size="sm" variant="secondary" onClick={() => run('copy', () => copyText(text), 'Copied. Paste it in a message to your caterer.')}><Copy className="h-4 w-4" aria-hidden />Copy for the caterer</Button>
+    </section>
   );
 }

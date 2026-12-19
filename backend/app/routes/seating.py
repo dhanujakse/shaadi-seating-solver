@@ -13,14 +13,15 @@ from .. import ids, workflow
 from ..access import current_user, event_or_404, found, my_wedding, our_wedding, stop
 from ..db import Conflict
 from ..models import (
-    ApplyTemplateRequest, Event, Guest, Layout, LayoutUpdate, OptimizationRequest, OptimizationResult, ParkingAnalysis, ParkingConfig,
-    ParkingConfigUpdate, PlanStatus, User, ValidateMoveRequest, ValidateMoveResponse, Wedding,
+    ApplyTemplateRequest, Event, EventRules, Guest, Layout, LayoutObject, LayoutUpdate, OptimizationRequest, OptimizationResult, ParkingAnalysis, ParkingConfig,
+    ParkingConfigUpdate, PlanStatus, RuleResult, User, ValidateMoveRequest, ValidateMoveResponse,
+    Wedding, WhyHere,
 )
 from ..parking import analyze_parking
 from ..repo import repo
-from ..solver import rules
+from ..solver import reasons, rules
 from ..templates import add_what_is_missing, build_room
-from .weddings import empty_room, published_is_old
+from .weddings import empty_room, plan_sheet, status_of
 
 router = APIRouter(prefix="/api", tags=["seating"])
 log = logging.getLogger("seating")
@@ -47,6 +48,9 @@ def save_room(event_id: str, body: LayoutUpdate, wedding: Wedding = Depends(my_w
     room_of(event_or_404(event_id))
     people = {g.guestId for g in repo.list_guests(wedding.weddingId)}
 
+    def restrooms(objects: List[LayoutObject]) -> List[tuple]:
+        return sorted((o.objectId, o.x, o.y, o.width, o.height, o.rotation, o.wheelchairFriendly) for o in objects if o.type == "restroom")
+
     def edit(cur: Layout) -> Layout:
         objects = body.objects if body.objects is not None else cur.objects
         chairs = {s.seatId for o in objects for s in o.seats}
@@ -57,7 +61,8 @@ def save_room(event_id: str, body: LayoutUpdate, wedding: Wedding = Depends(my_w
                 clean[seat] = guest
         width = max([cur.canvasWidth] + [o.x + o.width + 20 for o in objects])
         height = max([cur.canvasHeight] + [o.y + o.height + 20 for o in objects])
-        return cur.model_copy(update={"objects": objects, "assignments": clean, "canvasWidth": width, "canvasHeight": height})
+        changed = ids.now_iso() if restrooms(objects) != restrooms(cur.objects) else cur.restroomsAt
+        return cur.model_copy(update={"objects": objects, "assignments": clean, "canvasWidth": width, "canvasHeight": height, "restroomsAt": changed})
 
     try:
         return repo.update_layout(event_id, edit, base_version=body.baseVersion)
@@ -88,9 +93,12 @@ def fix_room(event_id: str, wedding: Wedding = Depends(my_wedding)) -> Layout:
     if last and last.unassignedGuests:  # enough chairs on paper, but the rules need more tables
         spare = sum(rules.capacity_of(t) for t in rules.tables_of(room)) - len(people) + len(last.unassignedGuests)
     need = max(len(people), event.expectedAttendance if not rules.tables_of(room) else 1) + max(0, spare)
+    kept = rules.closed_out(room, repo.list_guests(wedding.weddingId), event)
+    if kept.short:  # free chairs at a table that is kept for somebody are no use to the others
+        need = max(need, sum(rules.capacity_of(t) for t in rules.tables_of(room)) + kept.short)
     if need > 1500:
         raise stop(422, "A room can have at most 1,500 chairs.", "INVALID")
-    accessible = sum(g.requiresAccessibleSeat for g in people)
+    accessible = sum(g.requiresAccessibleSeat for g in people) + kept.accessible_held
     kind = _venue_kind(event)
     return repo.update_layout(event_id, lambda cur: add_what_is_missing(cur, need, accessible, venue=kind), note="Added the missing chairs")
 
@@ -108,7 +116,10 @@ def list_versions(event_id: str, _: Wedding = Depends(my_wedding)) -> List[Dict[
 
 @router.post("/events/{event_id}/layout/versions/{version_id}/restore")
 def restore_version(event_id: str, version_id: str, wedding: Wedding = Depends(my_wedding)) -> Layout:
-    snap = found(next((v for v in repo.list_snapshots(event_id) if v.versionId == version_id), None), "version").snapshot
+    version = found(next((v for v in repo.list_snapshots(event_id) if v.versionId == version_id), None), "version")
+    snap = version.snapshot
+    if event_or_404(event_id).arrangedAt > version.createdAt:  # guests changed since that version count as changed again
+        repo.update_event(event_id, arrangedAt=version.createdAt)
     people = {g.guestId for g in repo.list_guests(wedding.weddingId)}
     kept = {s: g for s, g in snap.assignments.items() if g in people}
     return repo.update_layout(event_id, lambda cur: snap.model_copy(update={"assignments": kept, "version": cur.version}), note=f"Went back to: {snap_note(event_id, version_id)}")
@@ -128,11 +139,43 @@ def check_move(event_id: str, body: ValidateMoveRequest, wedding: Wedding = Depe
     return ValidateMoveResponse(valid=not any(c.severity == "hard" for c in mine), conflicts=mine)
 
 
+# ── Why people sit where they do (organizer only: it can name who is kept apart) ──
+@router.get("/events/{event_id}/why/{guest_id}")
+def why_here(event_id: str, guest_id: str, wedding: Wedding = Depends(my_wedding)) -> WhyHere:
+    event, guests = event_or_404(event_id), repo.list_guests(wedding.weddingId)
+    guest = found(next((g for g in guests if g.guestId == guest_id), None), "guest")
+    return reasons.why(room_of(event), guests, event, guest)
+
+
+@router.get("/events/{event_id}/rule-check")
+def check_the_rules(event_id: str, wedding: Wedding = Depends(my_wedding)) -> List[RuleResult]:
+    event = event_or_404(event_id)
+    return reasons.rule_check(room_of(event), repo.list_guests(wedding.weddingId), event)
+
+
+@router.put("/events/{event_id}/rules")
+def save_rules(event_id: str, body: EventRules, _: Wedding = Depends(my_wedding)) -> Event:
+    """The organizer has looked through the seating rules, and may have changed them or added some."""
+    event, now = event_or_404(event_id), ids.now_iso()
+    there = {t.objectId for t in rules.tables_of(room_of(event))}
+    kept = {r.tableId for r in event.rules}  # a rule for a table that was removed later may stay, it just has no effect
+    if any(r.tableId and r.tableId not in there | kept for r in body.rules):
+        raise stop(422, "That table is no longer in the room. Please choose another.", "INVALID")
+    if len({r.ruleId for r in body.rules}) != len(body.rules):
+        raise stop(422, "Two rules have the same ID.", "INVALID")
+    changed = {"rulesAt": now} if body.rules != event.rules else {}
+    return found(repo.update_event(event_id, **body.model_dump(), **changed, rulesCheckedAt=now), "event")
+
+
 # ── Making the plan ───────────────────────────────────────────────────────────
 @router.post("/events/{event_id}/optimize", status_code=202)
 def make_seating_plan(event_id: str, body: OptimizationRequest, _: Wedding = Depends(my_wedding)) -> Dict[str, Any]:
     event = event_or_404(event_id)
     room_of(event)
+    if body.priorities is None:
+        body.priorities = event.priorities
+    elif body.priorities != event.priorities:
+        repo.update_event(event_id, priorities=body.priorities.model_dump())
     job = workflow.start(event, body)
     if job is None:
         raise stop(409, BUSY, "BUSY")
@@ -166,32 +209,16 @@ def get_plan_status(event_id: str, wedding: Wedding = Depends(my_wedding)) -> Pl
 
 
 def _status(event: Event, wedding: Wedding) -> PlanStatus:
-    status = rules.plan_status(room_of(event), repo.list_guests(wedding.weddingId), event)
-    if event.publishedVersion:
-        status.changedSincePublish = published_is_old(event, status.toSeat)
-    return status
+    return status_of(wedding, event, room_of(event), repo.list_guests(wedding.weddingId), repo.get_venue(event.venueId))
+
+
+@router.post("/events/{event_id}/keep-seats")
+def keep_the_seats(event_id: str, wedding: Wedding = Depends(my_wedding)) -> PlanStatus:
+    """The organizer has looked at the guests whose needs changed, and is happy with where they sit."""
+    return _status(found(repo.update_event(event_id, arrangedAt=ids.now_iso()), "event"), wedding)
 
 
 # ── Publishing and printing ───────────────────────────────────────────────────
-def _sheet(wedding: Wedding, event: Event, room: Layout, guests: List[Guest]) -> Dict[str, Any]:
-    """The plan as a printable list of tables."""
-    people = {g.guestId: g for g in guests}
-    venue = repo.get_venue(event.venueId)
-    tables = []
-    for t in rules.tables_of(room):
-        seated = [(s, people[room.assignments[s.seatId]]) for s in t.seats if room.assignments.get(s.seatId) in people]
-        tables.append({
-            "objectId": t.objectId, "label": t.label, "capacity": rules.capacity_of(t), "warm": t.comfortType in rules.WARM,
-            "guests": [{"name": g.name, "family": g.familyGroupName, "seat": s.label, "accessible": g.requiresAccessibleSeat, "age": g.ageCategory} for s, g in seated],
-        })
-    return {
-        "wedding": {"name": wedding.name, "coupleNames": wedding.coupleOrFamilyNames},
-        "event": {"eventId": event.eventId, "name": event.name, "date": event.date, "startTime": event.startTime, "endTime": event.endTime},
-        "venue": {"name": venue.name, "address": venue.address} if venue else None,
-        "tables": tables, "assignments": room.assignments, "seated": len(room.assignments),
-    }
-
-
 @router.get("/events/{event_id}/plan")
 def get_plan(event_id: str, published: bool = False, wedding: Wedding = Depends(our_wedding), user: User = Depends(current_user)) -> Dict[str, Any]:
     """The working plan for the organizer. The couple only ever sees what was published."""
@@ -201,7 +228,7 @@ def get_plan(event_id: str, published: bool = False, wedding: Wedding = Depends(
         if not sheet:
             raise stop(404, "The seating plan has not been published yet.", "NOT_PUBLISHED")
         return {**sheet, "published": True, "publishedAt": event.publishedAt}
-    return {**_sheet(wedding, event, room_of(event), repo.list_guests(wedding.weddingId)), "published": False, "publishedAt": event.publishedAt}
+    return {**plan_sheet(wedding, event, room_of(event), repo.list_guests(wedding.weddingId), repo.get_venue(event.venueId)), "published": False, "publishedAt": event.publishedAt}
 
 
 @router.post("/events/{event_id}/publish")
@@ -212,7 +239,7 @@ def publish(event_id: str, wedding: Wedding = Depends(my_wedding)) -> Event:
     status = rules.plan_status(room, guests, event)
     if not status.canPublish:
         raise stop(409, "Not ready to publish: " + " ".join(p.message for p in status.problems[:3]), "NOT_READY")
-    sheet = _sheet(wedding, event, room, guests)
+    sheet = plan_sheet(wedding, event, room, guests, repo.get_venue(event.venueId))
     if not repo.save_published(event_id, event.publishedVersion + 1, sheet):
         raise stop(409, "This plan was just published from another screen.", "STALE")
     saved = found(repo.update_event(event_id, status="published", publishedVersion=event.publishedVersion + 1, publishedAt=ids.now_iso()), "event")

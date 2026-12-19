@@ -3,7 +3,7 @@ import { Navigate } from 'react-router-dom';
 import { Download, Printer } from 'lucide-react';
 import { api } from '../api';
 import { EventTabs, useEventRow, useWorkspace } from '../components/AppShell';
-import { Badge, Button, Choice, Empty, Input, Loading, Notice, PageTitle } from '../components/ui';
+import { Badge, Button, Choice, Empty, Input, Loading, Notice, PageTitle } from '../components/kit';
 import { count, niceDate, niceMoment, niceTime, useAction, useLoad } from '../lib';
 
 /** The finished plan as a list: find a name, print it for the door, or download it. */
@@ -41,6 +41,13 @@ export default function Plan() {
       {!data && !error && <Loading />}
       {data && data.seated === 0 && <Empty title="Nobody has a seat yet" hint="Make the seating plan first, then come back to print it." />}
       {data && data.seated > 0 && tables.length === 0 && <p className="text-base">Nobody matches “{search}”.</p>}
+
+      {data && data.seated > 0 && !!data.restrooms?.length && (
+        <section className="print-keep mb-4 rounded-2xl border border-[#C4D0E6] bg-[#EEF2FA] p-4 text-base">
+          <h2 className="text-xl font-semibold">Restrooms</h2>
+          <ul className="mt-1 space-y-1">{data.restrooms.map((r) => <li key={r.label}><strong>{r.label}</strong>{r.wheelchairFriendly && <> <Badge tone="info">♿︎ Wheelchair-friendly</Badge></>} closest to {r.closest.join(', ')}</li>)}</ul>
+        </section>
+      )}
 
       {by === 'table' ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 print:grid-cols-3 print:gap-3">
