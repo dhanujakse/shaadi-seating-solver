@@ -156,6 +156,16 @@ function EventSeating({ row }: { row: EventRow }) {
   const toRestroom = useMemo(() => { const s = guest && seatOf.get(guest); return room && s ? wayToRestroom(room, s, !!guests.get(guest)?.requiresAccessibleSeat) : null; }, [room, guest, seatOf, guests]);
   const way = showWay ? toRestroom?.path ?? null : null;
 
+  // The chatbot links straight to the rules, or to changing the room. An empty room starts with a style instead
+  const wantsRules = params.has('rules'), wantsRoom = params.has('room'), hasTables = room?.objects.some((o) => o.seats.length);
+  useEffect(() => { if (wantsRules) setRulesFor('look'); }, [wantsRules]);
+  useEffect(() => {
+    if (!wantsRoom || hasTables === undefined) return;
+    setEditing(hasTables);
+    setIn3D(false);
+    setParams({}, { replace: true });
+  }, [wantsRoom, hasTables, setParams]);
+
   if (error && !guestList) return <Notice tone="bad" action={<Button size="sm" variant="secondary" onClick={again}>Try again</Button>}>{error}</Notice>;
   if (!room || !guestList || !status) return <Loading />;
   const tables = room.objects.filter((o) => o.seats.length);

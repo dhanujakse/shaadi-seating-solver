@@ -2,7 +2,7 @@
 import type {
   Answer, AuthUser, SignInWays, EventItem, FamilyReply, Guest, Job, Overview, ParkingAnalysis, ParkingConfig, Party, PlanResult, PlanSheet, PlanStatus, Priorities,
   PublicEvent, PublicWedding, Receipt, Room, RoomObject, RoomVersion, Session, TemplateType, Venue, Wedding, Conflict, VehicleMode, RuleResult, WhyHere,
-  CheckedList, GuestDetails, SeatRule, TwicePair, AssistantLanguage, AssistantMessage, AssistantPendingAction, AssistantStatus,
+  CheckedList, GuestDetails, SeatRule, TwicePair, AssistantLanguage, AssistantMessage, AssistantPendingAction, AssistantStatus, AssistantWelcome,
 } from './types';
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? '';
@@ -187,10 +187,10 @@ export const api = {
   saveParking: (id: string, data: ParkingConfig) => call<ParkingConfig>('PUT', `${e(id)}/parking`, data),
   parkingAnalysis: (id: string) => call<ParkingAnalysis>('GET', `${e(id)}/parking/analysis`),
 
-  // Multilingual AI Assistant (supports both wedding-scoped and /app workspace-level chat)
+  // The chatbot, in a wedding or, without an ID, on the list of weddings
   assistantStatus: () => call<AssistantStatus>('GET', '/api/assistant/status'),
   assistantHistory: (id?: string) =>
-    call<{ messages: AssistantMessage[]; context: Record<string, unknown> }>(
+    call<{ messages: AssistantMessage[]; welcome: AssistantWelcome }>(
       'GET',
       id ? `${w(id)}/assistant/history` : '/api/assistant/history',
     ),

@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Copy, MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { useWorkspace } from '../components/AppShell';
@@ -21,6 +22,14 @@ export default function Events() {
 
   const newEvent = () => setEvent({ name: '', eventType: 'Reception', date: wedding.endDate, startTime: '18:00', endTime: '22:00', venueId: venues[0]?.venueId ?? null, expectedAttendance: 100, rsvpEnabled: true });
   const newVenue = () => setVenue({ name: '', address: '', classification: 'indoor', seatingCapacity: 400, parkingCapacity: { ...NO_PARKING, car: 40, twoWheeler: 30, accessible: 2 } });
+
+  const [params, setParams] = useSearchParams();
+  const opening = params.get('add'); // the chatbot links straight to these two
+  useEffect(() => {
+    if (!opening) return;
+    if (opening === 'venue') newVenue(); else newEvent();
+    setParams({}, { replace: true });
+  }, [opening]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveEvent = async () => {
     if (!event) return;

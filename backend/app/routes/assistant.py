@@ -1,18 +1,22 @@
-"""Multilingual AI wedding assistant API endpoints and tool orchestration."""
+"""The chatbot. It answers by itself where it can, and asks an AI service only for the rest."""
 from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+import time
+from dataclasses import replace
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 
 from ..access import current_user, found, our_wedding, stop
-from ..assistant import llm, memory, tools, voice
+from ..assistant import answers, helper, llm, memory, tools, voice
 from ..models import (
     AssistantActionConfirmRequest,
     AssistantChatRequest,
     AssistantPendingAction,
+    SpeakRequest,
     User,
     Wedding,
 )
@@ -22,6 +26,8 @@ router = APIRouter(prefix="/api", tags=["assistant"])
 log = logging.getLogger("assistant")
 MAX_TOOL_HOPS = 5
 MAX_HISTORY_FOR_LLM = 10
+WORKSPACE = tools.WORKSPACE_SCOPE
+Execute = Callable[[str, Dict[str, Any]], Tuple[Dict[str, Any], Optional[AssistantPendingAction]]]
 
 
 def _system_prompt(
@@ -61,11 +67,12 @@ def _system_prompt(
         "3. Proper names: Preserve guest names, family names, venue names, and event names exactly as stored — never translate proper names.\n"
         "4. Create & act when asked: When the user asks you to create an event, venue, or guest, update attendance/details, delete a guest, or arrange/re-optimize seating, use the `propose_*` tools so the app builds a live validated preview card.\n"
         "5. Resolve follow-up context ('them', 'that event', 'bride's side', 'their family') using recent context and fresh tool queries.\n"
-        "6. Keep replies concise, structured, and helpful for families and wedding planners.\n\n"
+        "6. 'How do I' questions: call `get_steps` and give those steps. Never make up buttons or pages.\n"
+        "7. Keep replies concise, structured, and helpful for families and wedding planners.\n\n"
         "DON'TS:\n"
         "1. NEVER invent or guess guest names, attendance counts, relationships, table numbers, or seating assignments.\n"
         "2. NEVER hide missing data or missing fields — if data is empty or required details (like an event date or guest name) are missing, clearly say so and ask one short clarifying question.\n"
-        "3. NEVER claim a create, edit, delete, or seating optimization has been saved when `propose_*` returns `previewCreated: true` — tell the user to click Approve & Apply in the preview card.\n"
+        "3. NEVER claim a create, edit, delete, or seating optimization has been saved when `propose_*` returns `previewCreated: true` — tell the user to click 'Yes, do it' in the preview card.\n"
         "4. NEVER try to compute seating assignments yourself; translate preferences/rules into `propose_seating_plan` so the OR-Tools solver computes valid seats."
     )
 
@@ -94,116 +101,124 @@ def _workspace_system_prompt(user: User, preferred_language: str) -> str:
         "4. Keep replies warm, clear, and concise.\n\n"
         "DON'TS:\n"
         "1. NEVER invent wedding names, dates, or guest counts.\n"
-        "2. NEVER claim a wedding was created until the user clicks Approve & Apply in the preview card."
+        "2. NEVER claim a wedding was created until the user clicks 'Yes, do it' in the preview card."
     )
 
 
+# ── Finding an answer ─────────────────────────────────────────────────────────
+def _ask_agent(messages: List[Dict[str, Any]], schemas: List[Dict[str, Any]], execute: Execute) -> Dict[str, Any]:
+    """Lets the model look things up with our tools, and prepare changes for the organizer to approve."""
+    started, trace, pending, text = time.monotonic(), [], None, ""
+    for hop in range(MAX_TOOL_HOPS + 1):
+        last = hop == MAX_TOOL_HOPS or time.monotonic() - started > llm.BUDGET
+        res = llm.chat_completion(messages, None if last else schemas)
+        if last or not res.tool_calls:
+            text = res.content
+            break
+        messages.append({
+            "role": "assistant", "content": res.content or "",
+            "tool_calls": [{"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.arguments)}} for c in res.tool_calls],
+        })
+        for call in res.tool_calls:
+            trace.append(call.name)
+            try:
+                result, proposed = execute(call.name, call.arguments)
+            except HTTPException as err:
+                result, proposed = {"error": err.detail["message"] if isinstance(err.detail, dict) else str(err.detail)}, None
+            except Exception as err:  # the model sent something we cannot use: let it try again
+                log.warning("tool %s failed: %s", call.name, type(err).__name__)
+                result, proposed = {"error": "That did not work. Check what you sent, or ask the user."}, None
+            pending = proposed or pending
+            messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name, "content": json.dumps(result, ensure_ascii=False)})
+    return {"text": text or "Please look at the preview, or ask me something else.", "trace": list(dict.fromkeys(trace)), "pending": pending}
+
+
+def _other_letters(text: str) -> bool:
+    return any(c.isalpha() and ord(c) > 0x24F for c in text)
+
+
+def _own_is_enough(own: Optional[answers.Reply], message: str, cfg: Dict[str, Any]) -> bool:
+    if own is None:
+        return False
+    if cfg["configured"] and not cfg["onlyPicks"]:  # the model can do more: prepare a change, or answer in Tamil
+        return own.sure and not own.order and not _other_letters(message)
+    return own.sure or own.key in answers.GUIDES
+
+
+def _converse(scope: str, user: User, body: AssistantChatRequest, own: Optional[answers.Reply], usual: List[str], agent: Callable[[List[Dict[str, Any]]], Dict[str, Any]],
+              pick: Callable[[], Optional[answers.Reply]], state: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+    message, cfg = body.message.strip(), llm.active_config()
+    reply, smart = (own if _own_is_enough(own, message, cfg) else None), None
+    if reply is None and cfg["configured"] and memory.may_ask_ai(user.username):
+        try:
+            if cfg["onlyPicks"]:
+                reply = pick()
+            else:
+                past = [{"role": m["role"], "content": m["content"]} for m in state["messages"][-MAX_HISTORY_FOR_LLM:]]
+                smart = agent([*past, {"role": "user", "content": message}])
+        except HTTPException:
+            pass  # already in the log. Our own answers are still there
+    if smart is None and reply is None:
+        reply = own if own and (own.sure or own.key in answers.GUIDES) else answers.not_understood(own, usual)
+    said = memory.make_message("user", message, language=body.preferredLanguage)
+    if smart:
+        answer = memory.make_message("assistant", smart["text"], language=body.preferredLanguage, tool_trace=smart["trace"], pending_action=smart["pending"])
+        context.pop("lastAnswer", None)
+    else:
+        answer = memory.make_message("assistant", reply.text, language="en", links=reply.links, suggestions=reply.suggestions)
+        context["lastAnswer"] = reply.key
+    memory.save_state(scope, user.username, [*state["messages"], said, answer], context)
+    return {"message": answer, "provider": cfg["provider"] if smart else "", "model": cfg["model"] if smart else "", "context": context}
+
+
+def _confirm(scope: str, user: User, action_ref: str, approve: bool, apply: Callable[[AssistantPendingAction], Dict[str, Any]]) -> Dict[str, Any]:
+    action = found(memory.take_action(scope, user.username, action_ref, approve), "preview")
+    if not approve:
+        return {"status": "cancelled", "summary": "Cancelled. Nothing was changed.", "action": memory.update_pending_action_status(scope, user.username, action, "cancelled")}
+    try:
+        outcome = apply(action)
+    except Exception:
+        memory.update_pending_action_status(scope, user.username, action, "pending")  # nothing was done, so it can be tried again
+        raise
+    return {"status": "approved", "action": memory.update_pending_action_status(scope, user.username, action, "approved"), **outcome}
+
+
+def _welcome(reply: answers.Reply, usual: List[str]) -> Dict[str, Any]:
+    return {"text": reply.text, "links": reply.links, "suggestions": usual}
+
+
+# ── Before a wedding is opened ────────────────────────────────────────────────
 @router.get("/assistant/history")
 def workspace_assistant_history(user: User = Depends(current_user)) -> Dict[str, Any]:
-    state = memory.load_state(tools.WORKSPACE_SCOPE, user.username)
-    return {"messages": state["messages"], "context": state["context"]}
+    has_weddings = user.role == "organizer" and bool(repo.list_weddings(user.username))
+    hello = answers.workspace_reply("next", user, answers.read("", [], []))
+    return {**memory.load_state(WORKSPACE, user.username), "welcome": _welcome(hello, answers.starters(None, has_weddings))}
 
 
 @router.delete("/assistant/history")
 def clear_workspace_assistant_history(user: User = Depends(current_user)) -> Dict[str, bool]:
-    memory.clear_state(tools.WORKSPACE_SCOPE, user.username)
+    memory.clear_state(WORKSPACE, user.username)
     return {"cleared": True}
 
 
 @router.post("/assistant/chat")
-def workspace_assistant_chat(
-    body: AssistantChatRequest,
-    user: User = Depends(current_user),
-) -> Dict[str, Any]:
-    state = memory.load_state(tools.WORKSPACE_SCOPE, user.username)
-    llm_messages: List[Dict[str, Any]] = [
-        {"role": "system", "content": _workspace_system_prompt(user, body.preferredLanguage)}
-    ]
-    for prev in state["messages"][-MAX_HISTORY_FOR_LLM:]:
-        llm_messages.append({"role": prev["role"], "content": prev["content"]})
-    llm_messages.append({"role": "user", "content": body.message.strip()})
+def workspace_assistant_chat(body: AssistantChatRequest, user: User = Depends(current_user)) -> Dict[str, Any]:
+    own, q = answers.find_in_workspace(body.message, user)
 
-    schemas = tools.workspace_tool_schemas(user.role)
-    tool_trace: List[str] = []
-    pending_action: Optional[AssistantPendingAction] = None
-    last_provider = llm.active_config()["provider"]
-    last_model = llm.active_config()["model"]
-    reply_text = ""
+    def agent(messages: List[Dict[str, Any]]) -> Dict[str, Any]:
+        system = {"role": "system", "content": _workspace_system_prompt(user, body.preferredLanguage)}
+        return _ask_agent([system, *messages], tools.workspace_tool_schemas(user.role), lambda name, args: tools.execute_workspace_tool(name, args, user))
 
-    for _ in range(MAX_TOOL_HOPS):
-        res = llm.chat_completion(llm_messages, schemas)
-        last_provider = res.provider
-        last_model = res.model
-        if not res.tool_calls:
-            reply_text = res.content
-            break
-        llm_messages.append(
-            {
-                "role": "assistant",
-                "content": res.content or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)},
-                    }
-                    for tc in res.tool_calls
-                ],
-            }
-        )
-        for tc in res.tool_calls:
-            tool_trace.append(tc.name)
-            try:
-                result, proposed = tools.execute_workspace_tool(tc.name, tc.arguments, user)
-            except Exception as exc:
-                result = {"error": getattr(exc, "detail", {}).get("message", str(exc)) if hasattr(exc, "detail") else str(exc)}
-                proposed = None
-            if proposed is not None:
-                pending_action = proposed
-            llm_messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "name": tc.name,
-                    "content": json.dumps(result, ensure_ascii=False),
-                }
-            )
-    else:
-        final = llm.chat_completion(llm_messages, None)
-        reply_text = final.content
-        last_provider = final.provider
-        last_model = final.model
+    def pick() -> Optional[answers.Reply]:
+        key, _ = helper.pick(body.message, [], [])
+        return answers.workspace_reply(key, user, q) if key else None
 
-    if not reply_text:
-        reply_text = "I checked your workspace. You can ask to create a new wedding or open a sample wedding!"
-
-    user_msg = memory.make_message("user", body.message.strip(), language=body.preferredLanguage)
-    assistant_msg = memory.make_message(
-        "assistant",
-        reply_text,
-        language=body.preferredLanguage,
-        tool_trace=list(dict.fromkeys(tool_trace)),
-        pending_action=pending_action,
-    )
-    memory.save_state(tools.WORKSPACE_SCOPE, user.username, [*state["messages"], user_msg, assistant_msg], {})
-    return {"message": assistant_msg, "provider": last_provider, "model": last_model, "context": {}}
+    return _converse(WORKSPACE, user, body, own, answers.starters(None), agent, pick, memory.load_state(WORKSPACE, user.username), {})
 
 
 @router.post("/assistant/actions/{action_ref}/confirm")
-def confirm_workspace_assistant_action(
-    action_ref: str,
-    body: AssistantActionConfirmRequest,
-    user: User = Depends(current_user),
-) -> Dict[str, Any]:
-    action = found(memory.get_pending_action(tools.WORKSPACE_SCOPE, user.username, action_ref), "action")
-    if action.status != "pending":
-        raise stop(409, f"This action was already {action.status}.", "ALREADY_HANDLED")
-    if not body.approve:
-        updated = memory.update_pending_action_status(tools.WORKSPACE_SCOPE, user.username, action, "cancelled")
-        return {"status": "cancelled", "summary": "Cancelled — no wedding was created.", "action": updated}
-    outcome = tools.apply_workspace_action(action, user)
-    updated = memory.update_pending_action_status(tools.WORKSPACE_SCOPE, user.username, action, "approved")
-    return {"status": "approved", "action": updated, **outcome}
+def confirm_workspace_assistant_action(action_ref: str, body: AssistantActionConfirmRequest, user: User = Depends(current_user)) -> Dict[str, Any]:
+    return _confirm(WORKSPACE, user, action_ref, body.approve, lambda action: tools.apply_workspace_action(action, user))
 
 
 @router.get("/assistant/status")
@@ -211,178 +226,69 @@ def assistant_status(_: User = Depends(current_user)) -> Dict[str, Any]:
     cfg = llm.active_config()
     return {
         "configured": cfg["configured"],
-        "provider": cfg["provider"],
-        "model": cfg["model"],
-        "voiceConfigured": cfg["configured"],
-        "languages": [
-            {"code": code, "label": label}
-            for code, label in llm.SUPPORTED_LANGUAGES.items()
-        ],
+        "canPrepare": cfg["configured"] and not cfg["onlyPicks"],  # changes for the organizer to approve, and answers in other languages
+        "voiceConfigured": cfg["voice"],
     }
 
 
+# ── Voice ─────────────────────────────────────────────────────────────────────
+def _voice_allowed(user: User) -> None:
+    if llm.active_config()["voice"] and not memory.may_ask_ai(user.username):
+        raise stop(429, "That was a lot for one day. Please type your question instead.", "ENOUGH_TODAY")
+
+
 @router.post("/assistant/transcribe")
-async def transcribe_voice(
-    request: Request,
-    language: Optional[str] = None,
-    _: User = Depends(current_user),
-) -> Dict[str, str]:
+async def transcribe_voice(request: Request, language: Optional[str] = None, user: User = Depends(current_user)) -> Dict[str, str]:
     raw = b""
     async for chunk in request.stream():
         raw += chunk
         if len(raw) > voice.MAX_AUDIO_BYTES:
-            raise stop(413, "Audio clip is too large (max 10 MB).", "AUDIO_TOO_LARGE")
+            raise stop(413, "That recording is too long. Please say it in a shorter way.", "AUDIO_TOO_LARGE")
+    await run_in_threadpool(_voice_allowed, user)
     ct = request.headers.get("content-type", "audio/webm").split(";")[0].strip()
     ext = "mp4" if "mp4" in ct else "ogg" if "ogg" in ct else "wav" if "wav" in ct else "webm"
-    return voice.transcribe_audio(raw, f"voice.{ext}", ct, language)
+    return await run_in_threadpool(voice.transcribe_audio, raw, f"voice.{ext}", ct, language)  # everybody else would have to wait otherwise
 
 
 @router.post("/assistant/speak")
-async def speak_reply(
-    request: Request,
-    _: User = Depends(current_user),
-) -> Response:
-    data = await request.json()
-    text = str((data or {}).get("text") or "").strip()
-    audio = voice.synthesize_speech(text)
-    return Response(content=audio, media_type="audio/mpeg")
+def speak_reply(body: SpeakRequest, user: User = Depends(current_user)) -> Response:
+    _voice_allowed(user)
+    return Response(content=voice.synthesize_speech(body.text.strip()), media_type="audio/mpeg")
 
 
+# ── In a wedding ──────────────────────────────────────────────────────────────
 @router.get("/weddings/{wedding_id}/assistant/history")
-def assistant_history(
-    wedding: Wedding = Depends(our_wedding),
-    user: User = Depends(current_user),
-) -> Dict[str, Any]:
-    state = memory.load_state(wedding.weddingId, user.username)
-    return {"messages": state["messages"], "context": state["context"]}
+def assistant_history(wedding: Wedding = Depends(our_wedding), user: User = Depends(current_user)) -> Dict[str, Any]:
+    w = answers.Wed(wedding, user, None)
+    return {**memory.load_state(wedding.weddingId, user.username), "welcome": _welcome(answers.next_step(w), answers.starters(w))}
 
 
 @router.delete("/weddings/{wedding_id}/assistant/history")
-def clear_assistant_history(
-    wedding: Wedding = Depends(our_wedding),
-    user: User = Depends(current_user),
-) -> Dict[str, bool]:
+def clear_assistant_history(wedding: Wedding = Depends(our_wedding), user: User = Depends(current_user)) -> Dict[str, bool]:
     memory.clear_state(wedding.weddingId, user.username)
     return {"cleared": True}
 
 
 @router.post("/weddings/{wedding_id}/assistant/chat")
-def assistant_chat(
-    body: AssistantChatRequest,
-    wedding: Wedding = Depends(our_wedding),
-    user: User = Depends(current_user),
-) -> Dict[str, Any]:
+def assistant_chat(body: AssistantChatRequest, wedding: Wedding = Depends(our_wedding), user: User = Depends(current_user)) -> Dict[str, Any]:
     state = memory.load_state(wedding.weddingId, user.username)
-    context: Dict[str, Any] = dict(state.get("context") or {})
+    context: Dict[str, Any] = dict(state["context"])
     if body.eventId:
         context["lastEventId"] = body.eventId
+    w = answers.Wed(wedding, user, body.eventId)
+    own, q = answers.find(body.message, w, context.get("lastAnswer", ""))
 
-    llm_messages: List[Dict[str, Any]] = [
-        {"role": "system", "content": _system_prompt(wedding, user, body.preferredLanguage, context)}
-    ]
-    for prev in state["messages"][-MAX_HISTORY_FOR_LLM:]:
-        llm_messages.append({"role": prev["role"], "content": prev["content"]})
-    llm_messages.append({"role": "user", "content": body.message.strip()})
+    def agent(messages: List[Dict[str, Any]]) -> Dict[str, Any]:
+        system = {"role": "system", "content": _system_prompt(wedding, user, body.preferredLanguage, context)}
+        return _ask_agent([system, *messages], tools.tool_schemas(user.role), lambda name, args: tools.execute_tool(name, args, wedding, user, context))
 
-    schemas = tools.tool_schemas(user.role)
-    tool_trace: List[str] = []
-    pending_action: Optional[AssistantPendingAction] = None
-    last_provider = llm.active_config()["provider"]
-    last_model = llm.active_config()["model"]
-    reply_text = ""
+    def pick() -> Optional[answers.Reply]:
+        key, event = helper.pick(body.message, w.guests, [e.name for e in w.events])
+        return answers.reply(key, w, replace(q, events=[e for e in w.events if e.name == event] or q.events)) if key else None
 
-    for _ in range(MAX_TOOL_HOPS):
-        res = llm.chat_completion(llm_messages, schemas)
-        last_provider = res.provider
-        last_model = res.model
-        if not res.tool_calls:
-            reply_text = res.content
-            break
-
-        # Append assistant message with tool_calls for the next hop
-        llm_messages.append(
-            {
-                "role": "assistant",
-                "content": res.content or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.name,
-                            "arguments": json.dumps(tc.arguments),
-                        },
-                    }
-                    for tc in res.tool_calls
-                ],
-            }
-        )
-
-        for tc in res.tool_calls:
-            tool_trace.append(tc.name)
-            try:
-                result, proposed = tools.execute_tool(tc.name, tc.arguments, wedding, user, context)
-            except Exception as exc:
-                log.warning("assistant tool %s failed: %s", tc.name, exc)
-                result = {"error": getattr(exc, "detail", {}).get("message", str(exc)) if hasattr(exc, "detail") else str(exc)}
-                proposed = None
-            if proposed is not None:
-                pending_action = proposed
-            llm_messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "name": tc.name,
-                    "content": json.dumps(result, ensure_ascii=False),
-                }
-            )
-    else:
-        final = llm.chat_completion(llm_messages, None)
-        reply_text = final.content
-        last_provider = final.provider
-        last_model = final.model
-
-    if not reply_text:
-        reply_text = "I retrieved the latest wedding details, please review the preview or ask a follow-up question."
-
-    user_msg = memory.make_message("user", body.message.strip(), language=body.preferredLanguage)
-    assistant_msg = memory.make_message(
-        "assistant",
-        reply_text,
-        language=body.preferredLanguage,
-        tool_trace=list(dict.fromkeys(tool_trace)),
-        pending_action=pending_action,
-    )
-    updated_messages = [*state["messages"], user_msg, assistant_msg]
-    memory.save_state(wedding.weddingId, user.username, updated_messages, context)
-
-    return {
-        "message": assistant_msg,
-        "provider": last_provider,
-        "model": last_model,
-        "context": context,
-    }
+    return _converse(wedding.weddingId, user, body, own, answers.starters(w), agent, pick, state, context)
 
 
 @router.post("/weddings/{wedding_id}/assistant/actions/{action_ref}/confirm")
-def confirm_assistant_action(
-    action_ref: str,
-    body: AssistantActionConfirmRequest,
-    wedding: Wedding = Depends(our_wedding),
-    user: User = Depends(current_user),
-) -> Dict[str, Any]:
-    action = found(memory.get_pending_action(wedding.weddingId, user.username, action_ref), "action")
-    if action.status != "pending":
-        raise stop(409, f"This action was already {action.status}.", "ALREADY_HANDLED")
-
-    if not body.approve:
-        updated = memory.update_pending_action_status(wedding.weddingId, user.username, action, "cancelled")
-        return {"status": "cancelled", "summary": "Cancelled — no changes were saved.", "action": updated}
-
-    outcome = tools.apply_pending_action(action, wedding, user)
-    updated = memory.update_pending_action_status(wedding.weddingId, user.username, action, "approved")
-    return {
-        "status": "approved",
-        "action": updated,
-        **outcome,
-    }
+def confirm_assistant_action(action_ref: str, body: AssistantActionConfirmRequest, wedding: Wedding = Depends(our_wedding), user: User = Depends(current_user)) -> Dict[str, Any]:
+    return _confirm(wedding.weddingId, user, action_ref, body.approve, lambda action: tools.apply_pending_action(action, wedding, user))

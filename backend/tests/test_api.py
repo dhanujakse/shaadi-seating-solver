@@ -377,11 +377,13 @@ def test_every_management_route_needs_the_right_login():
         if path.startswith(public):
             continue
         for method in methods:
-            url = path.format(**ids)
+            url = path.format(**ids, action_ref="act_0")
             assert visitor().request(method, url, json={}).status_code == 401, (method, path)
             if "{" in path:
                 assert other.request(method, url, json={}).status_code == 404, (method, path)
-            if not (method == "get" and path in couple_may):
+            if "/assistant/" in path:  # the couple may ask questions too; what they can find out is tested in test_answers.py
+                assert couple.request(method, url, json={}).status_code in (200, 404, 422, 503), (method, path)  # 503: voice is not set up
+            elif not (method == "get" and path in couple_may):
                 assert couple.request(method, url, json={}).status_code == 403, (method, path)
             checked += 1
     assert checked > 35

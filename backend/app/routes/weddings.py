@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends
 
 from .. import ids, same
+from ..assistant.memory import forget_wedding
 from ..access import current_user, event_or_404, found, merged, my_wedding, organizer, our_wedding, stop
 from ..models import (
     CoupleLoginRequest, Event, EventCreate, EventDuplicateRequest, EventUpdate, Guest, Layout, PlanStatus, SeatNode, User, Venue, VenueCreate, VenueUpdate,
@@ -57,6 +58,7 @@ def update_wedding(body: WeddingUpdate, wedding: Wedding = Depends(my_wedding)) 
 
 @router.delete("/weddings/{wedding_id}")
 def delete_wedding(wedding: Wedding = Depends(my_wedding)) -> Dict[str, bool]:
+    forget_wedding(wedding.weddingId, [wedding.ownerId, repo.couple_username(wedding.weddingId)])
     repo.delete_wedding(wedding.weddingId)
     return {"deleted": True}
 

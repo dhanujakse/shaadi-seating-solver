@@ -769,6 +769,10 @@ class AssistantChatRequest(BaseModel):
     eventId: Optional[str] = None
 
 
+class SpeakRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2500)
+
+
 class AssistantActionConfirmRequest(BaseModel):
     approve: bool = True
 
@@ -804,5 +808,7 @@ class AssistantMessage(BaseModel):
     language: str = "auto"
     toolTrace: List[str] = Field(default_factory=list)
     pendingAction: Optional[AssistantPendingAction] = None
+    links: List[Dict[str, str]] = Field(default_factory=list)  # {"label", "to"}: buttons that open the right screen
+    suggestions: List[str] = Field(default_factory=list)  # questions to ask next
     createdAt: str
 

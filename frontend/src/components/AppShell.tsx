@@ -107,7 +107,7 @@ export default function AppShell() {
         ))}
       </nav>
 
-      <main className="mx-auto max-w-6xl px-4 pt-6 pb-28 sm:px-6 lg:pb-12">
+      <main className="mx-auto max-w-6xl px-4 pt-6 pb-40 sm:px-6 lg:pb-36">
         {error && !data && <Notice tone="bad" title="This wedding could not be opened" action={<Button size="sm" variant="secondary" onClick={reload}>Try again</Button>}>{error}</Notice>}
         {!data && !error && <Loading />}
         {data && <Suspense fallback={<Loading />}><Outlet context={{ overview: data, isCouple, reload } satisfies Workspace} /></Suspense>}

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronRight, Plus } from 'lucide-react';
 import { api, getSession } from '../api';
 import { Logo, SignOut } from '../components/AppShell';
@@ -12,7 +12,10 @@ export default function Weddings() {
   const navigate = useNavigate();
   const { data, error, reload } = useLoad(api.weddings, []);
   const { busy, run } = useAction();
+  const [params, setParams] = useSearchParams();
   const [adding, setAdding] = useState(false);
+  const opening = params.has('add'); // the chatbot links straight to the form
+  useEffect(() => { if (opening) { setAdding(true); setParams({}, { replace: true }); } }, [opening, setParams]);
   const [couple, setCouple] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');

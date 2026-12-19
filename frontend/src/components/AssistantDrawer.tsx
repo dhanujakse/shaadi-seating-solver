@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   Loader2,
   Mic,
@@ -14,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../api';
-import type { AssistantMessage, AssistantStatus } from '../types';
+import type { AssistantLink, AssistantMessage, AssistantStatus, AssistantWelcome } from '../types';
 import {
   browserSpeechSupported,
   speakText,
@@ -22,20 +23,6 @@ import {
   stopSpeaking,
 } from '../utils/voiceService';
 import { Badge, Button, Notice } from './kit';
-
-const WEDDING_STARTERS: { label: string; text: string }[] = [
-  { label: 'Reception count', text: 'How many guests have confirmed for the reception?' },
-  { label: 'Tamil · Reception', text: 'என்னோட reception-க்கு எத்தனை பேர் confirm பண்ணிருக்காங்க?' },
-  { label: 'Hindi · Family', text: 'मेरी रिसेप्शन में दुल्हन की तरफ से कितने मेहमान कन्फर्म हैं?' },
-  { label: 'Seating rule', text: 'Keep elderly guests near the entrance and generate seating.' },
-  { label: 'Create event / guest', text: 'Create a Sangeet event on 2026-12-27 or add a new guest.' },
-];
-
-const WORKSPACE_STARTERS: { label: string; text: string }[] = [
-  { label: 'Create my wedding', text: 'Create a wedding for Arjun & Meera starting 2026-12-27.' },
-  { label: 'Explore sample data', text: 'Create a sample wedding with 400 guests so I can explore seating.' },
-  { label: 'Check my weddings', text: 'What weddings do I have right now?' },
-];
 
 /** Full standing wedding-concierge robot character with a waving hand. */
 export function StandingAssistantBot({
@@ -126,6 +113,10 @@ export function StandingAssistantBot({
   );
 }
 
+const QUIET = 'ask-ai-greeted';
+/** Questions that only an AI model understands in full. */
+const OTHER_LANGUAGES = ['என்னோட reception-க்கு எத்தனை பேர் வராங்க?', 'कितने मेहमान आ रहे हैं?'];
+
 /** Floating corner character + greeting bubble + slide-over chat drawer. */
 export function AssistantConcierge({
   weddingId,
@@ -137,35 +128,48 @@ export function AssistantConcierge({
   onMutated: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
-  const [showBubble, setShowBubble] = useState(true);
+  const [showBubble, setShowBubble] = useState(() => !sessionStorage.getItem(QUIET));
+  const hideBubble = () => {
+    sessionStorage.setItem(QUIET, '1');
+    setShowBubble(false);
+  };
+  useEffect(() => {
+    if (!showBubble) return;
+    const timer = setTimeout(hideBubble, 12_000); // it covers part of the page on a phone
+    return () => clearTimeout(timer);
+  }, [showBubble]);
+  const start = () => {
+    hideBubble(); // once is enough: after that the robot alone is a reminder
+    setOpen(true);
+  };
 
   return (
     <>
       {!open && (
-        <div className="no-print fixed right-4 bottom-20 z-40 flex flex-col items-end gap-2 lg:right-7 lg:bottom-6">
+        <div className="ask-ai no-print pointer-events-none fixed right-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 flex flex-col items-end gap-2 lg:right-7 lg:bottom-5">
           {showBubble && (
-            <div className="relative max-w-[235px] rounded-2xl border border-[#C6A66A]/75 bg-[#FBF8F1] px-3.5 py-2.5 text-xs text-[#10291F] shadow-[0_12px_30px_-10px_rgba(16,41,31,0.3)]">
+            <div className="pointer-events-auto relative max-w-[250px] rounded-2xl border border-[#C6A66A]/75 bg-[#FBF8F1] px-4 py-3 text-base text-[#10291F] shadow-[0_12px_30px_-10px_rgba(16,41,31,0.3)]">
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setShowBubble(false);
+                  hideBubble();
                 }}
                 aria-label="Dismiss greeting"
-                className="absolute -top-2 -right-2 flex h-5 w-5 items-center justify-center rounded-full border border-[#DFD9C9] bg-white text-[#5C6860] hover:text-[#10291F] cursor-pointer"
+                className="absolute -top-3 -right-2 flex h-8 w-8 items-center justify-center rounded-full border border-[#DFD9C9] bg-white text-[#5C6860] hover:text-[#10291F] cursor-pointer"
               >
-                <X className="h-3 w-3" />
+                <X className="h-4 w-4" />
               </button>
               <button
                 type="button"
-                onClick={() => setOpen(true)}
+                onClick={start}
                 className="text-left leading-snug cursor-pointer"
               >
                 <span className="font-semibold text-[#193B2D]">Hi! </span>
                 <span>
                   {weddingId
-                    ? 'Need help with your guests, events, or seating arrangement?'
-                    : 'I can help inspect your weddings or create a new celebration!'}
+                    ? 'Ask me how many are coming, or how to do something here.'
+                    : 'New here? I can show you how to start.'}
                 </span>
               </button>
             </div>
@@ -173,12 +177,12 @@ export function AssistantConcierge({
 
           <button
             type="button"
-            onClick={() => setOpen(true)}
+            onClick={start}
             aria-label="Open Ask AI"
-            className="group relative flex flex-col items-center rounded-2xl p-1 transition-transform duration-200 hover:-translate-y-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C6A66A] cursor-pointer"
+            className="group pointer-events-auto relative flex flex-col items-center rounded-2xl p-1 transition-transform duration-200 hover:-translate-y-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C6A66A] cursor-pointer"
           >
-            <StandingAssistantBot className="h-24 w-20 drop-shadow-[0_10px_16px_rgba(16,41,31,0.22)]" />
-            <span className="-mt-1 rounded-full border border-[#C6A66A]/80 bg-[#193B2D] px-3 py-0.5 text-[11px] font-semibold text-[#F8F5ED] shadow-sm group-hover:bg-[#10291F]">
+            <StandingAssistantBot className="h-16 w-14 lg:h-24 lg:w-20 drop-shadow-[0_10px_16px_rgba(16,41,31,0.22)]" />
+            <span className="-mt-1 rounded-full border border-[#C6A66A]/80 bg-[#193B2D] px-3 py-0.5 text-sm font-semibold text-[#F8F5ED] shadow-sm group-hover:bg-[#10291F]">
               Ask AI
             </span>
           </button>
@@ -211,6 +215,7 @@ export default function AssistantDrawer({
 }) {
   const navigate = useNavigate();
   const [status, setStatus] = useState<AssistantStatus | null>(null);
+  const [welcome, setWelcome] = useState<AssistantWelcome | null>(null);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -233,6 +238,20 @@ export default function AssistantDrawer({
   const cancelRecordingRef = useRef(false);
   const stopBrowserRecRef = useRef<(() => void) | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const boxRef = useRef<HTMLTextAreaElement | null>(null);
+  const historyRef = useRef<Promise<void>>(Promise.resolve()); // the earlier conversation, while it is loading
+
+  useEffect(() => {
+    if (!open) return;
+    const before = document.activeElement as HTMLElement | null;
+    if (window.matchMedia('(min-width: 1024px)').matches) boxRef.current?.focus(); // on a phone the keyboard would cover the answers
+    const close = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('keydown', close);
+      before?.focus?.();
+    };
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!open) {
@@ -243,14 +262,15 @@ export default function AssistantDrawer({
     let active = true;
     setLoadingHistory(true);
     setError('');
-    Promise.all([api.assistantStatus(), api.assistantHistory(weddingId)])
+    historyRef.current = Promise.all([api.assistantStatus(), api.assistantHistory(weddingId)])
       .then(([st, hist]) => {
         if (!active) return;
         setStatus(st);
         setMessages(hist.messages);
+        setWelcome(hist.welcome);
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load assistant.');
+        if (active) setError(err instanceof Error ? err.message : 'This could not be opened. Please try again.');
       })
       .finally(() => {
         if (active) setLoadingHistory(false);
@@ -305,24 +325,26 @@ export default function AssistantDrawer({
       toolTrace: [],
       createdAt: new Date().toISOString(),
     };
-    setMessages((prev) => [...prev, optimistic]);
     setSending(true);
+    await historyRef.current; // or the earlier conversation would arrive later and replace this question
+    setMessages((prev) => [...prev, optimistic]);
     try {
       const res = await api.assistantChat(weddingId, {
         message: text,
         preferredLanguage: 'auto',
         eventId,
       });
-      setMessages((prev) => [...prev, res.message]);
+      setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
       if (autoSpeak) {
         void readReplyAloud(res.message.id, res.message.content);
       }
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
       if (!textOverride) setDraft(text);
-      setError(err instanceof ApiError ? err.message : 'Unable to send message.');
+      setError(err instanceof ApiError ? err.message : 'Your question could not be sent. Please try again.');
     } finally {
       setSending(false);
+      if (window.matchMedia('(min-width: 1024px)').matches) setTimeout(() => boxRef.current?.focus());
     }
   };
 
@@ -364,18 +386,12 @@ export default function AssistantDrawer({
             const out = await api.transcribeVoice(blob);
             if (out.text) {
               setDraft((prev) => (prev ? `${prev} ${out.text}` : out.text));
-              setTranscriptionNote('Recognized speech placed below — edit if needed, then press Send.');
+              setTranscriptionNote('This is what I heard. Change it if needed, then press Send.');
             } else {
-              setError('No speech detected in the clip. Please try again.');
+              setError('I could not hear anything. Please try again.');
             }
           } catch (err) {
-            if (browserSpeechSupported()) {
-              setError(
-                `${err instanceof Error ? err.message : 'Voice transcription failed.'} Switching to browser microphone.`,
-              );
-            } else {
-              setError(err instanceof Error ? err.message : 'Unable to transcribe voice.');
-            }
+            setError(err instanceof Error ? err.message : 'I could not understand that. Please type it instead.');
           } finally {
             setTranscribing(false);
           }
@@ -386,7 +402,7 @@ export default function AssistantDrawer({
         setVoiceMode('whisper');
         return;
       } catch {
-        setError('Microphone permission was denied or unavailable.');
+        setError('Please allow the microphone in your browser, or type your question.');
         cleanupRecording();
         return;
       }
@@ -399,7 +415,7 @@ export default function AssistantDrawer({
         'auto',
         (recognized) => {
           setDraft(recognized);
-          setTranscriptionNote('Recognized speech placed below — edit if needed, then press Send.');
+          setTranscriptionNote('This is what I heard. Change it if needed, then press Send.');
         },
         (msg) => setError(msg),
         () => {
@@ -411,7 +427,7 @@ export default function AssistantDrawer({
       return;
     }
 
-    setError('Voice recording requires microphone access or an active OpenAI API key.');
+    setError('This browser cannot listen. Please type your question.');
   };
 
   const finishVoiceCapture = () => {
@@ -437,6 +453,7 @@ export default function AssistantDrawer({
     setConfirmingId(actionId);
     setError('');
     setJobStep('');
+    await historyRef.current;
     try {
       const res = await api.confirmAssistantAction(weddingId, actionId, approve);
       setMessages((prev) =>
@@ -444,14 +461,20 @@ export default function AssistantDrawer({
           m.pendingAction?.actionId === actionId ? { ...m, pendingAction: res.action } : m,
         ),
       );
+      let said = res.summary;
       if (approve && res.jobId) {
         let job = await api.assistantJob(res.jobId);
         while (job.status === 'QUEUED' || job.status === 'RUNNING') {
-          setJobStep(job.step || 'Optimizing seating...');
+          setJobStep(job.step || 'Making the seating plan…');
           await new Promise((r) => setTimeout(r, 700));
           job = await api.assistantJob(res.jobId);
         }
         setJobStep('');
+        if (job.status === 'FAILED') said = job.error || 'The seating plan could not be made. Please open Seating to see why.';
+        else {
+          const result = job.result;
+          said = result && (result.status === 'OPTIMAL' || result.status === 'FEASIBLE') ? `The seating plan is ready. ${result.assignedCount} guests have a seat.` : result?.problems[0]?.message || 'The seating plan could not be made. Please open Seating to see why.';
+        }
       }
       if (approve) {
         await onMutated();
@@ -461,7 +484,7 @@ export default function AssistantDrawer({
         {
           id: `confirm_${Date.now()}`,
           role: 'assistant',
-          content: res.summary,
+          content: said,
           language: 'auto',
           toolTrace: [],
           createdAt: new Date().toISOString(),
@@ -473,7 +496,7 @@ export default function AssistantDrawer({
       }
     } catch (err) {
       setJobStep('');
-      setError(err instanceof Error ? err.message : 'Unable to complete action.');
+      setError(err instanceof Error ? err.message : 'That did not work. Please try again.');
     } finally {
       setConfirmingId(null);
     }
@@ -483,22 +506,44 @@ export default function AssistantDrawer({
     setError('');
     stopSpeaking();
     setSpeakingMsgId(null);
-    await api.clearAssistantHistory(weddingId);
-    setMessages([]);
+    try {
+      await api.clearAssistantHistory(weddingId);
+      setMessages([]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That did not work. Please try again.');
+    }
   };
 
   if (!open) return null;
 
-  const starters = weddingId ? WEDDING_STARTERS : WORKSPACE_STARTERS;
+  const canListen = Boolean(status?.voiceConfigured) || browserSpeechSupported();
+  const links = (list: AssistantLink[] | undefined) => !!list?.length && (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {list.map((l) => (
+        <Link key={l.to + l.label} to={l.to} onClick={onClose} className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#193B2D] px-4 py-2 text-base font-medium text-white hover:bg-[#10291F]">
+          {l.label}<ArrowRight className="h-4 w-4" aria-hidden />
+        </Link>
+      ))}
+    </div>
+  );
+  const ideas = (list: string[] | undefined) => !!list?.length && (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {list.map((text) => (
+        <button key={text} type="button" disabled={sending} onClick={() => void sendMessage(text)} className="min-h-10 cursor-pointer rounded-2xl border border-[#CFC7B2] bg-white px-3.5 py-1.5 text-left text-base text-[#193B2D] hover:border-[#193B2D] hover:bg-[#E9F0E6] disabled:opacity-50">
+          {text}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
-    <div className="no-print fixed inset-0 z-50 flex justify-end bg-[#10291F]/35 backdrop-blur-[1px]">
+    <div className="no-print fixed inset-0 z-50 flex justify-end bg-[#10291F]/35 backdrop-blur-[1px]" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div
         className="flex h-full w-full max-w-lg flex-col border-l border-[#DFD9C9] bg-[#FBF8F1] shadow-2xl"
         role="dialog"
+        aria-modal="true"
         aria-label="Ask AI"
       >
-        {/* Clean Header (no model/provider badge or manual language bar) */}
         <div className="flex items-center justify-between gap-3 border-b border-[#DFD9C9] bg-[#F8F5ED] px-5 py-4">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E9F0E6] ring-1 ring-[#C6A66A]/60">
@@ -518,9 +563,9 @@ export default function AssistantDrawer({
                 if (autoSpeak) stopSpeaking();
                 setAutoSpeak((v) => !v);
               }}
-              title={autoSpeak ? 'Mute auto voice replies' : 'Read replies aloud'}
-              aria-label={autoSpeak ? 'Mute auto voice replies' : 'Read replies aloud'}
-              className={`rounded-xl p-2 cursor-pointer transition ${
+              title={autoSpeak ? 'Stop reading answers aloud' : 'Read answers aloud'}
+              aria-label={autoSpeak ? 'Stop reading answers aloud' : 'Read answers aloud'}
+              className={`rounded-xl p-3 cursor-pointer transition ${
                 autoSpeak
                   ? 'bg-[#E9F0E6] text-[#193B2D]'
                   : 'text-[#5C6860] hover:bg-[#E9F0E6] hover:text-[#10291F]'
@@ -532,8 +577,9 @@ export default function AssistantDrawer({
               <button
                 type="button"
                 onClick={handleClear}
-                title="Clear conversation"
-                className="rounded-xl p-2 text-[#5C6860] hover:bg-[#E9F0E6] hover:text-[#10291F] cursor-pointer"
+                title="Clear this conversation"
+                aria-label="Clear this conversation"
+                className="rounded-xl p-3 text-[#5C6860] hover:bg-[#E9F0E6] hover:text-[#10291F] cursor-pointer"
               >
                 <Trash2 className="h-4 w-4" />
               </button>
@@ -541,8 +587,8 @@ export default function AssistantDrawer({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close assistant"
-              className="rounded-xl p-2 text-[#5C6860] hover:bg-[#E9F0E6] hover:text-[#10291F] cursor-pointer"
+              aria-label="Close"
+              className="rounded-xl p-3 text-[#5C6860] hover:bg-[#E9F0E6] hover:text-[#10291F] cursor-pointer"
             >
               <X className="h-5 w-5" />
             </button>
@@ -550,56 +596,32 @@ export default function AssistantDrawer({
         </div>
 
         {/* Thread */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {status && !status.configured && (
-            <Notice tone="wait" title="OpenAI API key required">
-              Add a valid <code className="font-mono">OPENAI_API_KEY</code> in the root{' '}
-              <code className="font-mono">.env</code> file (with active billing credits) and restart the backend server.
-            </Notice>
-          )}
-
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4" aria-live="polite">
           {error && <Notice tone="bad">{error}</Notice>}
 
           {loadingHistory ? (
             <div className="flex items-center justify-center py-12 text-sm text-[#5C6860] gap-2">
               <Loader2 className="h-4 w-4 animate-spin" />
-              <span>Loading conversation...</span>
+              <span>Loading…</span>
             </div>
           ) : messages.length === 0 ? (
-            <div className="space-y-4 pt-2">
-              <div className="rounded-2xl border border-[#E4DEC9] bg-white p-4 text-sm text-[#36463D]">
-                {weddingId
-                  ? 'Hi! Speak or type in English, Tamil, or Hindi to inspect guests, attendance, events, and seating — or ask me to create them.'
-                  : 'Hi! Speak or type in English, Tamil, or Hindi to inspect your weddings or create a new celebration.'}
+            welcome && (
+              <div className="pt-2">
+                <div className="rounded-2xl border border-[#E4DEC9] bg-white p-4 text-base leading-relaxed whitespace-pre-wrap text-[#10291F]">{welcome.text}</div>
+                {links(welcome.links)}
+                <p className="mt-6 text-base font-semibold text-[#36463D]">You can ask me</p>
+                {ideas([...welcome.suggestions, ...(status?.canPrepare && weddingId ? OTHER_LANGUAGES : [])])}
               </div>
-              <div className="space-y-2">
-                <p className="text-xs font-semibold uppercase tracking-wider text-[#5C6860]">
-                  Try asking
-                </p>
-                <div className="grid gap-2">
-                  {starters.map((s) => (
-                    <button
-                      key={s.label}
-                      type="button"
-                      onClick={() => void sendMessage(s.text)}
-                      className="rounded-xl border border-[#DFD9C9] bg-white px-3.5 py-2.5 text-left text-xs hover:border-[#193B2D] hover:bg-[#E9F0E6]/45 transition cursor-pointer"
-                    >
-                      <span className="block font-semibold text-[#193B2D]">{s.label}</span>
-                      <span className="mt-0.5 block text-[#4F5A53]">{s.text}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
+            )
           ) : (
-            messages.map((msg) => {
+            messages.map((msg, i) => {
               const isUser = msg.role === 'user';
               const pa = msg.pendingAction;
               const isSpeakingThis = speakingMsgId === msg.id;
               return (
                 <div key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
                   <div
-                    className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                    className={`max-w-[88%] rounded-2xl px-4 py-3 text-base leading-relaxed whitespace-pre-wrap ${
                       isUser
                         ? 'bg-[#193B2D] text-white'
                         : 'border border-[#E4DEC9] bg-white text-[#10291F]'
@@ -613,7 +635,7 @@ export default function AssistantDrawer({
                       <button
                         type="button"
                         onClick={() => void readReplyAloud(msg.id, msg.content)}
-                        className="inline-flex items-center gap-1 rounded-full border border-[#DFD9C9] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#36463D] hover:bg-[#E9F0E6] cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-full border border-[#DFD9C9] bg-white px-3 py-1 text-sm font-medium text-[#36463D] hover:bg-[#E9F0E6] cursor-pointer"
                       >
                         {isSpeakingThis ? (
                           <>
@@ -627,20 +649,18 @@ export default function AssistantDrawer({
                           </>
                         )}
                       </button>
-                      {msg.toolTrace.map((t) => (
-                        <Badge key={t} tone="plain">
-                          {t}
-                        </Badge>
-                      ))}
                     </div>
                   )}
 
+                  {!isUser && links(msg.links)}
+                  {!isUser && i === messages.length - 1 && !sending && ideas(msg.suggestions)}
+
                   {!isUser && pa && (
-                    <div className="mt-2 w-full max-w-[92%] rounded-2xl border border-[#C6A66A]/60 bg-[#F8F5ED] p-4 text-xs">
+                    <div className="mt-2 w-full max-w-[92%] rounded-2xl border border-[#C6A66A]/60 bg-[#F8F5ED] p-4 text-base">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-sm text-[#10291F]">{pa.title}</span>
+                        <span className="font-semibold text-[#10291F]">{pa.title}</span>
                         <Badge tone={pa.risk === 'high' ? 'bad' : 'wait'}>
-                          {pa.risk === 'high' ? 'High Risk' : 'Preview'}
+                          {pa.risk === 'high' ? 'Please check' : 'Not saved yet'}
                         </Badge>
                       </div>
                       <p className="mt-1 text-[#36463D]">{pa.summary}</p>
@@ -666,7 +686,7 @@ export default function AssistantDrawer({
                               onClick={() => void handleConfirm(pa.actionId, true)}
                             >
                               <Check className="h-3.5 w-3.5" />
-                              Approve &amp; Apply
+                              Yes, do it
                             </Button>
                             <Button
                               size="sm"
@@ -679,7 +699,7 @@ export default function AssistantDrawer({
                           </>
                         ) : (
                           <Badge tone={pa.status === 'approved' ? 'good' : 'plain'}>
-                            {pa.status === 'approved' ? 'Approved & saved' : 'Cancelled'}
+                            {pa.status === 'approved' ? 'Done' : 'Cancelled'}
                           </Badge>
                         )}
                       </div>
@@ -691,9 +711,9 @@ export default function AssistantDrawer({
           )}
 
           {(sending || jobStep) && (
-            <div className="flex items-center gap-2 text-xs text-[#5C6860]">
+            <div className="flex items-center gap-2 text-base text-[#5C6860]">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[#193B2D]" />
-              <span>{jobStep || 'Thinking with live wedding data...'}</span>
+              <span>{jobStep || 'One moment…'}</span>
             </div>
           )}
           <div ref={endRef} />
@@ -708,23 +728,23 @@ export default function AssistantDrawer({
           className="border-t border-[#DFD9C9] bg-white p-4 space-y-2.5"
         >
           {recording && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#C6A66A] bg-[#F8F5ED] px-3 py-2 text-xs">
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#C6A66A] bg-[#F8F5ED] px-3 py-2 text-base">
               <div className="flex items-center gap-2 text-[#193B2D] font-medium">
                 <span className="h-2.5 w-2.5 rounded-full bg-[#B3541E] animate-pulse" />
-                <span>Recording...</span>
+                <span>Listening…</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={finishVoiceCapture}
-                  className="rounded-lg bg-[#193B2D] px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                  className="rounded-lg bg-[#193B2D] px-2.5 py-1 text-base font-semibold text-white cursor-pointer"
                 >
                   Stop
                 </button>
                 <button
                   type="button"
                   onClick={cancelVoiceCapture}
-                  className="rounded-lg border border-[#DFD9C9] bg-white px-2 py-1 text-[11px] font-medium text-[#7D2E28] cursor-pointer"
+                  className="rounded-lg border border-[#DFD9C9] bg-white px-2 py-1 text-base font-medium text-[#7D2E28] cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -733,14 +753,14 @@ export default function AssistantDrawer({
           )}
 
           {transcribing && (
-            <div className="flex items-center gap-2 rounded-xl bg-[#F8F5ED] px-3 py-2 text-xs text-[#193B2D]">
+            <div className="flex items-center gap-2 rounded-xl bg-[#F8F5ED] px-3 py-2 text-base text-[#193B2D]">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>Transcribing voice...</span>
+              <span>Writing down what you said…</span>
             </div>
           )}
 
           {transcriptionNote && !recording && !transcribing && (
-            <div className="flex items-center justify-between gap-2 rounded-xl bg-[#E9F0E6] px-3 py-1.5 text-[11px] text-[#193B2D]">
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-[#E9F0E6] px-3 py-1.5 text-sm text-[#193B2D]">
               <span>{transcriptionNote}</span>
               <button
                 type="button"
@@ -753,12 +773,13 @@ export default function AssistantDrawer({
           )}
 
           <div className="flex items-end gap-2">
+            {canListen && (
             <button
               type="button"
               onClick={recording ? finishVoiceCapture : () => void startVoiceCapture()}
               disabled={sending || transcribing}
-              title={recording ? 'Stop voice recording' : 'Speak in English, Hindi, or Tamil'}
-              aria-label={recording ? 'Stop voice recording' : 'Speak in English, Hindi, or Tamil'}
+              title={recording ? 'Stop listening' : 'Speak instead of typing'}
+              aria-label={recording ? 'Stop listening' : 'Speak instead of typing'}
               className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition cursor-pointer disabled:opacity-50 ${
                 recording
                   ? 'border-[#B3541E] bg-[#F9ECEA] text-[#B3541E]'
@@ -767,8 +788,12 @@ export default function AssistantDrawer({
             >
               {recording ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
             </button>
+            )}
             <textarea
-              rows={2}
+              ref={boxRef}
+              aria-label="Your question"
+              maxLength={2000}
+              rows={1}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -777,11 +802,11 @@ export default function AssistantDrawer({
                   void sendMessage();
                 }
               }}
-              placeholder="Type or tap the mic to speak in English, Hindi, or Tamil..."
+              placeholder="Type your question"
               disabled={sending || transcribing}
-              className="flex-1 resize-none rounded-xl border border-[#CFC7B2] bg-[#FBF8F1] px-3.5 py-2.5 text-sm text-[#10291F] placeholder:text-[#8A8982] focus:border-[#193B2D] focus:outline-none"
+              className="flex-1 resize-none rounded-xl border border-[#CFC7B2] bg-[#FBF8F1] px-3.5 py-2.5 text-base text-[#10291F] placeholder:text-[#6B6F67] focus:border-[#193B2D] focus:outline-none"
             />
-            <Button type="submit" size="md" disabled={sending || transcribing || !draft.trim()}>
+            <Button type="submit" size="md" aria-label="Send" disabled={sending || transcribing || !draft.trim()}>
               <Send className="h-4 w-4" />
             </Button>
           </div>

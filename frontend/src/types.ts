@@ -167,12 +167,12 @@ export interface AssistantMessage {
   language: string;
   toolTrace: string[];
   pendingAction?: AssistantPendingAction | null;
+  links?: AssistantLink[];
+  suggestions?: string[];
   createdAt: string;
 }
-export interface AssistantStatus {
-  configured: boolean;
-  provider: 'openai' | 'ollama';
-  model: string;
-  voiceConfigured?: boolean;
-  languages: { code: AssistantLanguage; label: string }[];
-}
+/** A button under an answer that opens the right screen. */
+export interface AssistantLink { label: string; to: string }
+export interface AssistantWelcome { text: string; links: AssistantLink[]; suggestions: string[] }
+/** canPrepare: an AI model is set up that can prepare changes and answer in other languages. */
+export interface AssistantStatus { configured: boolean; canPrepare: boolean; voiceConfigured: boolean }

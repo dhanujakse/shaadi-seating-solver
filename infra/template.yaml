@@ -35,6 +35,16 @@ Parameters:
     Type: String
     Default: ''
     Description: The address these emails come from. Empty means the same as SmtpUser.
+  GroqApiKey:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: Optional, free. Helps the chatbot with unusual questions. Without it the chatbot still answers common ones.
+  OpenAiApiKey:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: Optional, paid by use. Lets the chatbot prepare changes, answer in other languages and talk.
 
 Globals:
   Function:
@@ -117,6 +127,8 @@ Resources:
           SMTP_USER: !Ref SmtpUser
           SMTP_PASSWORD: !Ref SmtpPassword
           SMTP_FROM: !Ref SmtpFrom
+          GROQ_API_KEY: !Ref GroqApiKey
+          OPENAI_API_KEY: !Ref OpenAiApiKey
           APP_SECRET_ARN: !Ref Secret
           REPORT_BUCKET: !Ref Archive
           OPTIMIZATION_STATE_MACHINE_ARN: !Ref Planner

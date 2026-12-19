@@ -20,6 +20,10 @@ If Windows blocks the script, run `powershell -ExecutionPolicy Bypass -File .\st
 
 Copy `.env.example` to `.env` (in this folder, not in `backend/`) and fill in what you need. Everything else works without it.
 
+### Optional: an AI model for the chatbot
+
+The chatbot (the robot in the corner) counts guests and explains every step by itself, for free. For unusual questions it can ask an AI model. `.env.example` lists the choices: Qwen on Groq (free), Qwen on your own computer (free), or OpenAI (paid).
+
 ## How it is used
 
 | Who | What they do |
@@ -49,6 +53,7 @@ These are met as well as possible, and the organizer can change how much each on
 ```
 backend/app/routes/    the API, by screen
 backend/app/solver/    the seating planner (Google OR-Tools), following docs/hall-seating-rules.pdf
+backend/app/assistant/ the chatbot: answers.py is what it knows by itself
 backend/app/repo.py    everything that is saved; SQLite here, DynamoDB on AWS
 frontend/src/pages/    one file per screen
 frontend/src/components/homepage/   the scenes of the home page
@@ -78,7 +83,7 @@ You need an AWS account, the AWS CLI signed in, and the [SAM CLI](https://docs.a
    sam deploy --guided
    ```
 3. In Amplify, set the environment variable `VITE_API_URL` to the `ApiUrl` that step 2 printed, and deploy the website again.
-   For Google sign-in, also give `GoogleClientId` and `GoogleClientSecret`, and add `<website address>/auth/google/callback` as a redirect address in the Google console. For forgotten passwords, give the `Smtp…` settings.
+   For Google sign-in, also give `GoogleClientId` and `GoogleClientSecret`, and add `<website address>/auth/google/callback` as a redirect address in the Google console. For forgotten passwords, give the `Smtp…` settings. For the chatbot's AI helper, give `GroqApiKey`.
 4. In Amplify, under **Rewrites and redirects**, add this rule so that invitation links open:
 
    | Source | Target | Type |

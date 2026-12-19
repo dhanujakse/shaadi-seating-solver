@@ -14,7 +14,7 @@ from .llm import active_config
 
 log = logging.getLogger("assistant.voice")
 
-MAX_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MB limit for voice clips
+MAX_AUDIO_BYTES = 4 * 1024 * 1024  # a few minutes of speech; AWS Lambda takes no more than about 4.5 MB
 
 
 def _valid_openai_key() -> str:
@@ -40,7 +40,7 @@ def _default_transcribe(
     if not audio_bytes:
         raise stop(422, "The recorded audio clip was empty.", "EMPTY_AUDIO")
     if len(audio_bytes) > MAX_AUDIO_BYTES:
-        raise stop(413, "Audio clip is too large (max 10 MB).", "AUDIO_TOO_LARGE")
+        raise stop(413, "Audio clip is too large (max 4 MB).", "AUDIO_TOO_LARGE")
 
     cfg = active_config()
     base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")

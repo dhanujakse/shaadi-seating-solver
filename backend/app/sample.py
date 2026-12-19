@@ -50,6 +50,7 @@ def create_sample_wedding(repo: Repo, owner: str, organizer_name: str) -> Weddin
 
     guests: List[Guest] = []
     parties: List[Party] = []
+    names: set = set()
     number = 0
     while len(guests) < 400:
         surname = FAMILIES[number % len(FAMILIES)]
@@ -65,7 +66,8 @@ def create_sample_wedding(repo: Repo, owner: str, organizer_name: str) -> Weddin
             if answer:
                 replies[reception.eventId] = Attendance(attendingStatus=answer, updatedAt=now)  # type: ignore[arg-type]
                 replies[sangeet.eventId] = Attendance(attendingStatus=answer if number % 3 == 0 else "declined", updatedAt=now)  # type: ignore[arg-type]
-            first = rnd.choice([f for f in WOMEN + MEN if f"{f} {surname}" not in {g.name for g in family}])
+            first = rnd.choice([f for f in WOMEN + MEN if f"{f} {surname}" not in names])  # nobody should look as if they are listed twice
+            names.add(f"{first} {surname}")
             family.append(Guest(
                 guestId=new_id(wid, "g"), weddingId=wid, partyId=pid if answer else None, name=f"{first} {surname}",
                 familyGroupId=pid, familyGroupName=f"{surname} family", category=rnd.choice(["Bride's side", "Groom's side", "Friends"]) if m == 0 else family[0].category,

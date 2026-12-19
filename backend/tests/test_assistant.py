@@ -17,15 +17,22 @@ def client():
     orig_transcribe = voice.transcribe_audio
     orig_speak = voice.synthesize_speech
     os.environ["RUN_JOBS_INLINE"] = "1"
-    os.environ.pop("OPENAI_API_KEY", None)
-    os.environ["LLM_PROVIDER"] = "openai"
+    for name in ("OPENAI_API_KEY", "GROQ_API_KEY", "LLM_PROVIDER", "OLLAMA_BASE_URL"):
+        os.environ.pop(name, None)
     try:
         yield TestClient(app)
     finally:
         llm.chat_completion = orig_chat
         voice.transcribe_audio = orig_transcribe
         voice.synthesize_speech = orig_speak
-        os.environ.pop("RUN_JOBS_INLINE", None)
+        for name in ("RUN_JOBS_INLINE", "OPENAI_API_KEY", "GROQ_API_KEY"):
+            os.environ.pop(name, None)
+
+
+def _use(fake) -> None:
+    """Pretends that a model which can use our tools is set up. Nothing is ever sent."""
+    os.environ["OPENAI_API_KEY"] = "sk-test"
+    llm.chat_completion = fake
 
 
 def _register_and_seed(client: TestClient, email: str) -> Dict[str, Any]:
@@ -65,7 +72,7 @@ def test_assistant_auth_missing_key_and_cross_wedding_isolation(client: TestClie
         == 404
     )
 
-    # Without OPENAI_API_KEY, status reports unconfigured and chat returns honest 503
+    # Without an AI service the chatbot answers by itself
     status = client.get("/api/assistant/status", headers=s1["headers"])
     assert status.status_code == 200
     assert status.json()["configured"] is False
@@ -75,8 +82,8 @@ def test_assistant_auth_missing_key_and_cross_wedding_isolation(client: TestClie
         headers=s1["headers"],
         json={"message": "How many guests confirmed?"},
     )
-    assert chat.status_code == 503
-    assert chat.json()["code"] == "LLM_OFF"
+    assert chat.status_code == 200
+    assert "355 people are coming" in chat.json()["message"]["content"]
 
 
 def test_tamil_query_followup_and_couple_redaction(client: TestClient):
@@ -121,7 +128,7 @@ def test_tamil_query_followup_and_couple_redaction(client: TestClient):
             return llm.LlmResult(content=f"{target_event}: {payload['groupFilter']} has {confirmed} confirmed guests.")
         return llm.LlmResult(content=f"{target_event}-க்கு {confirmed} விருந்தினர்கள் confirm செய்துள்ளனர்.")
 
-    llm.chat_completion = fake_llm
+    _use(fake_llm)
 
     res1 = client.post(
         f"/api/weddings/{wid}/assistant/chat",
@@ -137,7 +144,7 @@ def test_tamil_query_followup_and_couple_redaction(client: TestClient):
     res2 = client.post(
         f"/api/weddings/{wid}/assistant/chat",
         headers=hdrs,
-        json={"message": "How many are from the bride's side?", "preferredLanguage": "en"},
+        json={"message": "And what about the bride's cousins from Trichy?", "preferredLanguage": "en"},
     )
     assert res2.status_code == 200
     assert seen_tool_results[1]["event"]["name"] == target_event
@@ -161,15 +168,16 @@ def test_tamil_query_followup_and_couple_redaction(client: TestClient):
         captured_tool_names.extend([t["function"]["name"] for t in (tools or [])])
         return llm.LlmResult(content="Here is your published wedding summary.")
 
-    llm.chat_completion = inspect_couple_tools
+    _use(inspect_couple_tools)
     c_res = client.post(
         f"/api/weddings/{wid}/assistant/chat",
         headers=couple_hdrs,
-        json={"message": "What events do we have?"},
+        json={"message": "Write us a short poem about our events"},
     )
     assert c_res.status_code == 200
     assert "propose_delete_guest" not in captured_tool_names
     assert "find_duplicate_guests" not in captured_tool_names
+    assert "get_family_relationships" not in captured_tool_names
 
 
 def test_assistant_preview_confirm_seating_and_safe_delete(client: TestClient):
@@ -213,7 +221,7 @@ def test_assistant_preview_confirm_seating_and_safe_delete(client: TestClient):
             )
         return llm.LlmResult(content="Preview ready — click Approve & Apply to run the optimizer.")
 
-    llm.chat_completion = seating_llm
+    _use(seating_llm)
 
     # 1. Request seating change -> creates preview card WITHOUT modifying DB yet
     r1 = client.post(
@@ -292,7 +300,7 @@ def test_workspace_level_create_wedding_when_no_data(client: TestClient):
             )
         return llm.LlmResult(content="I prepared a preview to create Arjun & Meera wedding.")
 
-    llm.chat_completion = create_llm
+    _use(create_llm)
     res = client.post("/api/assistant/chat", headers=hdrs, json={"message": "Create a wedding for Arjun & Meera"})
     assert res.status_code == 200
     act = res.json()["message"]["pendingAction"]

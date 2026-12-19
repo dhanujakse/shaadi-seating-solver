@@ -1,4 +1,10 @@
-"""Configurable LLM client supporting OpenAI API and Ollama (Qwen)."""
+"""The AI models the chatbot can ask. All are optional: without one it still gives its own answers (answers.py).
+
+groq     Qwen, free without a card. Used as a helper that only picks one of our answers (helper.py).
+ollama   Qwen on your own computer, free. Nothing leaves the computer.
+openai   paid by use.
+The last two see the wedding data they ask for, and can prepare changes for the organizer to approve (tools.py).
+"""
 from __future__ import annotations
 
 import json
@@ -28,6 +34,16 @@ SUPPORTED_LANGUAGES: Dict[str, str] = {
 }
 
 
+# API Gateway gives up after 30 seconds and our Lambda after 25, so an answer must be ready before that
+ON_AWS = bool(os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+TIMEOUT = 9 if ON_AWS else 45
+BUDGET = 14 if ON_AWS else 120
+SERVICES = {
+    "groq": {"key": "GROQ_API_KEY", "url": ("GROQ_BASE_URL", "https://api.groq.com/openai/v1"), "model": ("GROQ_MODEL", "qwen/qwen3.8-27b")},
+    "openai": {"key": "OPENAI_API_KEY", "url": ("OPENAI_BASE_URL", "https://api.openai.com/v1"), "model": ("OPENAI_MODEL", "gpt-4o-mini")},
+}
+
+
 @dataclass
 class ToolCall:
     id: str
@@ -50,44 +66,45 @@ def _valid_key(raw: str) -> str:
     return val
 
 
+def _key(provider: str) -> str:
+    return _valid_key(os.getenv(SERVICES[provider]["key"], ""))
+
+
 def active_config() -> Dict[str, Any]:
     explicit = os.getenv("LLM_PROVIDER", "").strip().lower()
-    has_openai = bool(_valid_key(os.getenv("OPENAI_API_KEY", "")))
-    has_ollama_url = bool(os.getenv("OLLAMA_BASE_URL", "").strip())
-    if explicit in ("openai", "ollama"):
+    if explicit in ("groq", "openai", "ollama"):
         provider = explicit
-    elif has_openai:
-        provider = "openai"
-    elif has_ollama_url:
-        provider = "ollama"
-    else:
-        provider = "openai"
+    else:  # whichever is set up, the free one first
+        provider = next((p for p in SERVICES if _key(p)), "ollama" if os.getenv("OLLAMA_BASE_URL", "").strip() else "openai")
 
     if provider == "ollama":
         base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
         model = os.getenv("OLLAMA_MODEL") or os.getenv("LLM_MODEL") or "qwen2.5:3b"
         configured = True
     else:
-        base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-        model = os.getenv("OPENAI_MODEL") or os.getenv("LLM_MODEL") or "gpt-4o-mini"
-        configured = has_openai
+        (url_name, url), (model_name, usual) = SERVICES[provider]["url"], SERVICES[provider]["model"]
+        base_url = (os.getenv(url_name) or url).rstrip("/")
+        model = os.getenv(model_name) or os.getenv("LLM_MODEL") or usual
+        configured = bool(_key(provider))
 
     return {
         "provider": provider,
         "model": model,
         "baseUrl": base_url,
         "configured": configured,
+        "onlyPicks": provider == "groq",
+        "voice": provider == "openai" and configured,
     }
 
 
-def _post_json(url: str, body: Dict[str, Any], headers: Dict[str, str], timeout: int = 45) -> Dict[str, Any]:
+def _post_json(url: str, body: Dict[str, Any], headers: Dict[str, str], timeout: Optional[float] = None) -> Dict[str, Any]:
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - fixed configured provider URL
+    with urllib.request.urlopen(req, timeout=timeout or TIMEOUT) as resp:  # noqa: S310 - fixed configured provider URL
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -108,13 +125,10 @@ def _call_openai(
     tools: List[Dict[str, Any]],
     cfg: Dict[str, Any],
 ) -> LlmResult:
-    api_key = _valid_key(os.getenv("OPENAI_API_KEY", ""))
+    provider = cfg["provider"]
+    api_key = _key(provider)
     if not api_key:
-        raise stop(
-            503,
-            "OpenAI API key is not set up yet. Add OPENAI_API_KEY in .env (or set LLM_PROVIDER=ollama).",
-            "LLM_OFF",
-        )
+        raise stop(503, "No AI service is set up.", "LLM_OFF")
     payload: Dict[str, Any] = {
         "model": cfg["model"],
         "messages": messages,
@@ -123,29 +137,27 @@ def _call_openai(
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"
+    if provider == "groq":  # picking an answer needs no long thinking, which would use up the free words
+        payload.update(reasoning_effort="none", max_tokens=400)
+
+    def ask() -> Dict[str, Any]:
+        # The service refuses Python's own name in this header
+        return _post_json(f"{cfg['baseUrl']}/chat/completions", payload, {"Authorization": f"Bearer {api_key}", "User-Agent": "wedding-seating/1.0"})
 
     try:
-        data = _post_json(
-            f"{cfg['baseUrl']}/chat/completions",
-            payload,
-            {"Authorization": f"Bearer {api_key}"},
-        )
-    except urllib.error.HTTPError as err:
-        detail_msg = ""
         try:
-            err_json = json.loads(err.read().decode("utf-8"))
-            detail_msg = err_json.get("error", {}).get("message", "")
-        except Exception:
-            detail_msg = ""
-        log.warning("openai http error %s: %s", err.code, detail_msg[:200])
-        if err.code == 401:
-            raise stop(502, "OpenAI rejected the API key. Please check OPENAI_API_KEY in .env.", "LLM_AUTH") from None
-        if err.code == 429:
-            raise stop(502, "OpenAI rate limit or billing quota reached. Please check your OpenAI account.", "LLM_QUOTA") from None
-        raise stop(502, detail_msg or "OpenAI could not answer right now. Please try again.", "LLM_ERROR") from None
+            data = ask()
+        except urllib.error.HTTPError as err:
+            if err.code != 400 or not payload.pop("reasoning_effort", None):
+                raise
+            data = ask()  # not every model knows this setting
+    except urllib.error.HTTPError as err:
+        # The service's own message can repeat the key or the question, so only the number is written down
+        log.warning("%s said no: %s%s", provider, err.code, {401: " (check the key)", 429: " (limit reached, or no credit left)"}.get(err.code, ""))
+        raise stop(502, "The AI service could not answer.", {401: "LLM_AUTH", 429: "LLM_QUOTA"}.get(err.code, "LLM_ERROR")) from None
     except (OSError, ValueError) as err:
-        log.warning("openai connection error: %s", type(err).__name__)
-        raise stop(502, "We could not reach OpenAI right now. Please try again in a moment.", "LLM_DOWN") from None
+        log.warning("%s could not be reached: %s", provider, type(err).__name__)
+        raise stop(502, "The AI service could not be reached.", "LLM_DOWN") from None
 
     choice = (data.get("choices") or [{}])[0].get("message") or {}
     calls: List[ToolCall] = []
@@ -162,7 +174,7 @@ def _call_openai(
     return LlmResult(
         content=(choice.get("content") or "").strip(),
         tool_calls=calls,
-        provider="openai",
+        provider=provider,
         model=cfg["model"],
     )
 
@@ -177,6 +189,11 @@ def _call_ollama(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
+    # Unlike OpenAI, Ollama wants the arguments of earlier tool calls as an object, not as text
+    messages = [
+        {**m, "tool_calls": [{**c, "function": {**c["function"], "arguments": _parse_args(c["function"].get("arguments"))}} for c in m["tool_calls"]]} if m.get("tool_calls") else m
+        for m in messages
+    ]
     payload: Dict[str, Any] = {
         "model": cfg["model"],
         "messages": messages,
@@ -187,13 +204,13 @@ def _call_ollama(
         payload["tools"] = tools
 
     try:
-        data = _post_json(f"{cfg['baseUrl']}/api/chat", payload, headers, timeout=60)
+        data = _post_json(f"{cfg['baseUrl']}/api/chat", payload, headers, timeout=None if ON_AWS else 60)
     except urllib.error.HTTPError as err:
         log.warning("ollama http error: %s", err.code)
-        raise stop(502, f"Local model service returned an error ({err.code}). Make sure {cfg['model']} is pulled.", "LLM_ERROR") from None
+        raise stop(502, "The AI model on this computer could not answer.", "LLM_ERROR") from None
     except (OSError, ValueError) as err:
         log.warning("ollama unreachable: %s", type(err).__name__)
-        raise stop(503, f"Ollama is not reachable at {cfg['baseUrl']}. Start Ollama or switch LLM_PROVIDER=openai.", "LLM_DOWN") from None
+        raise stop(503, "The AI model on this computer is not running.", "LLM_DOWN") from None
 
     msg = data.get("message") or {}
     calls: List[ToolCall] = []

@@ -39,8 +39,15 @@ export default function Guests() {
     if (seen.current !== numbers) void reloadHere();
     seen.current = numbers;
   }, [numbers, reloadHere]);
+  const opening = params.get('add'); // the chatbot links straight to these two
+  useEffect(() => {
+    if (!opening || !data) return;
+    if (opening === 'list') setImporting(true); else setDraft(emptyForm());
+    setParams({}, { replace: true });
+  }, [opening, data]); // eslint-disable-line react-hooks/exhaustive-deps
   const seatChange = new Map((events.find((r) => r.event.eventId === eventId)?.plan?.changes ?? []).map((c) => [c.guestId, c.text]));
 
+  const emptyForm = (): Form => ({ name: '', familyGroupName: '', category: 'Family', ageCategory: 'adult', gender: null, closeFamily: false, phone: '', requiresAccessibleSeat: false, warm: false, restroom: false, entrance: false, stage: false, apart: [], together: [], answers: Object.fromEntries(events.map(({ event }) => [event.eventId, 'confirmed'])) });
   const byId = useMemo(() => new Map((data ?? []).map((g) => [g.guestId, g])), [data]);
   const asForm = (g: Guest): Form => ({
     guestId: g.guestId, name: g.name, familyGroupName: g.familyGroupName ?? '', category: g.category, ageCategory: g.ageCategory ?? 'adult', gender: g.gender, closeFamily: g.isCloseFamily, phone: g.phone ?? '',
@@ -63,7 +70,7 @@ export default function Guests() {
   const found = data.filter((g) =>
     (!needle || g.name.toLowerCase().includes(needle) || (g.familyGroupName ?? '').toLowerCase().includes(needle) || (g.phone ?? '').includes(needle)) &&
     (!answer || simpleAnswer(g.attendance[eventId]?.attendingStatus) === answer));
-  const add = () => setDraft({ name: '', familyGroupName: '', category: 'Family', ageCategory: 'adult', gender: null, closeFamily: false, phone: '', requiresAccessibleSeat: false, warm: false, restroom: false, entrance: false, stage: false, apart: [], together: [], answers: Object.fromEntries(events.map(({ event }) => [event.eventId, 'confirmed'])) });
+  const add = () => setDraft(emptyForm());
   const refresh = () => Promise.all([reloadHere(), reload()]);
 
   const save = async () => {

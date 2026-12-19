@@ -5,8 +5,10 @@ import secrets
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from pydantic import ValidationError
+
 from .. import ids, same, workflow
-from ..access import stop
+from ..access import friendly, merged, stop
 from ..models import (
     CLOSE_FAMILY,
     AssistantPendingAction,
@@ -15,6 +17,7 @@ from ..models import (
     EventCreate,
     Guest,
     GuestNew,
+    GuestUpdate,
     OptimizationRequest,
     Priorities,
     RuleSide,
@@ -31,15 +34,15 @@ from ..routes import guests as guest_routes
 from ..routes import weddings as wedding_routes
 from ..sample import create_sample_wedding
 from ..solver import changes, reasons, rules
+from . import answers
 from .memory import new_pending_action, save_pending_action
 
 
-def _norm(value: Optional[str]) -> str:
-    return "".join(ch for ch in (value or "").lower() if ch.isalnum() or ch.isspace()).strip()
+_norm = same.plain  # keeps the vowel signs of Tamil and Hindi, so that two different names never look the same
 
 
 def _compact(value: Optional[str]) -> str:
-    return "".join(ch for ch in (value or "").lower() if ch.isalnum())
+    return same.plain(value).replace(" ", "")
 
 
 def _resolve_event(
@@ -72,9 +75,10 @@ def _matches_group(guest: Guest, group_filter: str) -> bool:
         return True
     if qf in ("close", "closefamily", "hosts", "host") and guest.isCloseFamily:
         return True
-    if qf in _compact(guest.category) or _compact(guest.category) in qf:
+    category = _compact(guest.category)  # "Family" only means that nobody has said yet who they are
+    if category != "family" and (qf in category or category in qf):
         return True
-    if guest.familyGroupName and qf in _compact(guest.familyGroupName):
+    if guest.familyGroupName and (qf.removesuffix("family") or qf) in _compact(guest.familyGroupName):
         return True
     # Common synonyms for side A / side B
     if "bride" in qf and ("bride" in _compact(guest.category) or "sidea" in _compact(guest.category)):
@@ -95,20 +99,32 @@ def _guest_brief(
         ev.name: rules.status_for(g, ev.eventId)
         for ev in target_events
     }
-    row: Dict[str, Any] = {
-        "guestId": g.guestId,
-        "name": g.name,
-        "family": g.familyGroupName or "",
-        "category": g.category,
-        "relationship": g.relationship or "",
-        "ageCategory": g.ageCategory or "adult",
-        "isCloseFamily": g.isCloseFamily,
-        "requiresAccessibleSeat": g.requiresAccessibleSeat,
-        "attendance": att,
-    }
-    if not is_couple and g.phone:
-        row["phone"] = g.phone
+    # Phone numbers are never given to an AI service. The couple gets what they also see under Invitation.
+    row: Dict[str, Any] = {"name": g.name, "family": g.familyGroupName or "", "ageCategory": g.ageCategory or "adult", "requiresAccessibleSeat": g.requiresAccessibleSeat, "attendance": att}
+    if not is_couple:
+        row.update(guestId=g.guestId, category=g.category, relationship=g.relationship or "", isCloseFamily=g.isCloseFamily)
     return row
+
+
+def _family_id(guests: List[Guest], family: Optional[str]) -> Optional[str]:
+    """Families who answered a form together have an ID. Somebody added to that family by name must get it too."""
+    return next((g.familyGroupId for g in guests if family and g.familyGroupName == family and g.familyGroupId), None)
+
+
+def _group_name(wedding: Wedding, said: Optional[str]) -> str:
+    """The group as it is written in Settings."""
+    return next((label for label in wedding.customGroupLabels if _compact(label) == _compact(said)), (said or "").strip() or "Family")
+
+
+def _rule_side(wedding: Wedding, guests: List[Guest], kind: str, value: str) -> Optional[RuleSide]:
+    if kind == "group":
+        if _compact(value) in ("close", "closefamily", "hosts"):
+            return RuleSide(kind="group", value=CLOSE_FAMILY)
+        label = _group_name(wedding, value)
+        return RuleSide(kind="group", value=label) if label in wedding.customGroupLabels else None
+    wanted = _compact(value).removesuffix("family") or _compact(value)
+    keys = {rules.family_key(g) for g in guests if _compact(g.familyGroupName).removesuffix("family") == wanted}
+    return RuleSide(kind="family", value=keys.pop()) if len(keys) == 1 else None
 
 
 def _resolve_guests(guests: List[Guest], query: str) -> List[Guest]:
@@ -216,8 +232,17 @@ def tool_schemas(role: str) -> List[Dict[str, Any]]:
         },
     ]
 
+    steps_tool: Dict[str, Any] = {
+        "type": "function",
+        "function": {
+            "name": "get_steps",
+            "description": "The exact steps on this website for something the user wants to do by themselves. Use it for every 'how do I' question.",
+            "parameters": {"type": "object", "properties": {"topic": {"type": "string", "enum": sorted(answers.GUIDES)}}, "required": ["topic"]},
+        },
+    }
     if role != "organizer":
-        return read_tools
+        return [t for t in read_tools if t["function"]["name"] != "get_family_relationships"]
+    read_tools.append(steps_tool)
 
     organizer_tools: List[Dict[str, Any]] = [
         {
@@ -484,7 +509,7 @@ def execute_tool(
             "truncated": len(matched) > 25,
         }, None
 
-    if name == "get_family_relationships":
+    if name == "get_family_relationships" and not is_couple:
         query = args.get("query", "")
         matched = _resolve_guests(guests, query)
         if not matched:
@@ -574,6 +599,9 @@ def execute_tool(
 
     if is_couple:
         raise stop(403, "Only the wedding organizer can perform this action.", "ORGANIZER_ONLY")
+
+    if name == "get_steps":
+        return {"steps": answers.GUIDES[args["topic"]][1]} if args.get("topic") in answers.GUIDES else {"error": "Unknown topic."}, None
 
     if name == "find_duplicate_guests":
         dups = same.pairs(guests)
@@ -669,7 +697,7 @@ def execute_tool(
         payload = {
             "name": gname,
             "familyGroupName": fam,
-            "category": args.get("category") or "Family",
+            "category": _group_name(wedding, args.get("category")),
             "relationship": args.get("relationship"),
             "ageCategory": args.get("age_category") or "adult",
             "requiresAccessibleSeat": bool(args.get("requires_accessible_seat", False)),
@@ -750,8 +778,8 @@ def execute_tool(
             ("requires_accessible_seat", "requiresAccessibleSeat"),
         ):
             if src in args and args[src] is not None:
-                updates[dst] = args[src]
-                impact.append(f"{dst}: {args[src]}")
+                updates[dst] = _group_name(wedding, args[src]) if dst == "category" else args[src]
+                impact.append(f"{src.replace('_', ' ').capitalize()}: {updates[dst]}")
         wishes: Dict[str, Any] = {}
         for src, dst in (
             ("prefer_near_entrance", "preferNearEntrance"),
@@ -761,7 +789,7 @@ def execute_tool(
         ):
             if src in args and args[src] is not None:
                 wishes[dst] = bool(args[src])
-                impact.append(f"{dst}: {bool(args[src])}")
+                impact.append(f"{src.replace('_', ' ').capitalize()}: {'yes' if args[src] else 'no'}")
         if not updates and not wishes:
             return {"error": "No fields to update were provided."}, None
         action = save_pending_action(
@@ -795,17 +823,14 @@ def execute_tool(
         new_rule_dict: Optional[Dict[str, Any]] = None
         sr = args.get("seat_rule")
         if isinstance(sr, dict) and sr.get("kind") and sr.get("subject_value"):
-            rule_obj = SeatRule(
-                ruleId=f"rule_{secrets.token_hex(4)}",
-                kind=sr["kind"],
-                who=RuleSide(kind=sr.get("subject_kind", "group"), value=sr["subject_value"]),
-                other=(
-                    RuleSide(kind=sr.get("other_kind", "family"), value=sr["other_value"])
-                    if sr.get("other_value")
-                    else None
-                ),
-                place=sr.get("place"),
-            )
+            who = _rule_side(wedding, guests, sr.get("subject_kind", "group"), sr["subject_value"])
+            other = _rule_side(wedding, guests, sr.get("other_kind", "family"), sr["other_value"]) if sr.get("other_value") else None
+            if who is None or sr.get("other_value") and other is None:
+                return {"needsClarification": True, "message": "That group or family is not in this wedding.", "groups": [*wedding.customGroupLabels, "Close family"]}, None
+            try:
+                rule_obj = SeatRule(ruleId=f"rule_{secrets.token_hex(4)}", kind=sr["kind"], who=who, other=other, place=sr.get("place"))
+            except ValidationError as err:
+                return {"needsClarification": True, "message": friendly(err)}, None
             new_rule_dict = rule_obj.model_dump()
 
         problems = rules.preflight(room, guests, ev)
@@ -818,7 +843,9 @@ def execute_tool(
         if args.get("keep_elderly_near_entrance"):
             impact.append("Set senior guests' preference to sit near the entrance + high short-walk priority")
         if new_rule_dict:
-            impact.append(f"Add seating rule: {new_rule_dict['kind']} ({new_rule_dict['who']['value']})")
+            impact.append(f"Add a seating rule: {sr['subject_value']}, {sr['kind']} {sr.get('other_value') or sr.get('place') or ''}".strip())
+        if wedding.guestSource == "list" and not ev.rulesCheckedAt and not new_rule_dict:
+            problems = [*problems, "You have not looked through the seating rules for this event yet. You will find them under Seating."]
 
         action = save_pending_action(
             wid,
@@ -934,9 +961,10 @@ def apply_pending_action(
             attendingStatus=p.get("attendingStatus", "confirmed"),
             allowDuplicate=bool(p.get("allowDuplicate", False)),
         )
-        guest = guest_routes._new_guest(
-            body, wid, body.attendingStatus, {}, repo.list_events(wid)
-        )
+        guests = repo.list_guests(wid)
+        body.familyGroupId = _family_id(guests, body.familyGroupName)
+        guest = guest_routes._new_guest(body, wid, body.attendingStatus, {}, repo.list_events(wid))
+        guest.notSameAs = [g.guestId for g in same.Known(guests).all(body.name, body.familyGroupName)]
         repo.save_guests([guest])
         repo.audit(wid, user.username, f"assistant added guest {guest.name}")
         return {"summary": f"Added {guest.name} to the guest list.", "guestId": guest.guestId}
@@ -954,16 +982,12 @@ def apply_pending_action(
         updates = p.get("updates", {})
         wishes = p.get("wishes", {})
 
+        if "familyGroupName" in updates:
+            updates = {**updates, "familyGroupId": _family_id(repo.list_guests(wid), updates["familyGroupName"])}
+
         def edit(g: Guest) -> Guest:
-            new_comfort = (
-                g.comfortPreferences.model_copy(update=wishes)
-                if wishes
-                else g.comfortPreferences
-            )
-            return guest_routes._noted(
-                g.model_copy(update={**updates, "comfortPreferences": new_comfort}),
-                g,
-            )
+            comfort = {"comfortPreferences": {**g.comfortPreferences.model_dump(), **wishes}} if wishes else {}
+            return guest_routes._noted(merged(Guest, g, GuestUpdate(**updates, **comfort)), g)
 
         updated = repo.update_guest(gid, edit)
         if not updated:

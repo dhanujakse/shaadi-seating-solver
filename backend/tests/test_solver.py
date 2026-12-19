@@ -405,10 +405,12 @@ def test_a_group_sits_near_the_place_the_organizer_chose():
 def test_two_families_who_should_share_a_table_do():
     guests = [person(i, f"f{i // 4}") for i in range(60)]
     event = ruled({"kind": "together", "who": "f1", "other": "f13"})
-    layout = room(70)
-    _, planned = solve(layout, guests, event=event)
+    _, planned = solve(room(80), guests, event=event)
     at = where_is(planned)
     assert len({at[f"g{i}"] for i in (4, 5, 6, 7, 52, 53, 54, 55)}) == 1
+    # With 70 chairs one of the 15 families has to be divided, and it may be one of these two. They still share a table.
+    _, planned = solve(room(70), guests, event=event)
+    assert families_split(planned, guests) == 1 and not own(planned, guests, event).missed
     # Too many for one table: each family stays whole, and the organizer is told
     big = [person(i, f"f{i // 7}") for i in range(42)]
     event = ruled({"kind": "together", "who": "f1", "other": "f3"})

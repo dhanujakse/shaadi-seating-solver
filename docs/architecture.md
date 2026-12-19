@@ -31,6 +31,7 @@ On your own computer the same code runs with SQLite instead of DynamoDB and a ba
 | `backend/app/solver/` | `places` (measures the hall), `reasons` (why each guest sits where they do, and the rule check), `rules` (the checks), `problem` (a small model and a first plan), `model` (OR-Tools), `engine` (ties them together) |
 | `backend/app/guest_file.py` | The guest list file: the empty one, and the strict check of a filled-in one |
 | `backend/app/same.py` | Finds people who are listed twice, and joins them |
+| `backend/app/assistant/` | The chatbot |
 | `backend/app/templates.py` | Ready-made rooms, and "Fix it for me" |
 | `frontend/src/api.ts` | Every call to the server |
 
@@ -137,6 +138,18 @@ Measured on an 8-core laptop with the sample wedding:
 | 357 guests, 420 chairs | All 94 families together; within about 1.2% of the best score possible | about 7 seconds, where it is told to stop |
 
 Lambda has fewer processors. It will still seat everyone, but the last improvements may be missed within the same time.
+
+## The chatbot
+
+A question goes through these steps, and stops at the first one that answers it:
+
+1. **Our own answers** (`answers.py`). Counts come from the database, and steps name the buttons on the screen. Free, at once, and no outside service sees the question. A count is only given if every word was understood, so "how many guests are from Chennai" never gets the number of all guests. A test checks that every button it names is on the website.
+2. **An AI model**, if one is set up.
+   - *Qwen on Groq* (`helper.py`) only says which of our answers fits. It is sent the question, with guest names, phone numbers and email addresses hidden, and the names of the events.
+   - *Ollama or OpenAI* can look things up with the tools in `tools.py`, which check who is asking, and can prepare a change. Nothing is saved until the organizer chooses "Yes, do it". They are sent guest names, but never phone numbers.
+3. **A few questions to choose from**, when nothing fits or the service does not answer.
+
+Each person can ask the AI model 60 questions a day (`ASSISTANT_DAILY_LIMIT`), so nobody can use up the credit. Conversations are deleted after a week, or with the wedding. The couple gets counts, but no lists of names and nothing from an unpublished plan.
 
 ## Data
 
