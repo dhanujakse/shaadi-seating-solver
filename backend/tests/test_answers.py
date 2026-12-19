@@ -222,7 +222,8 @@ def test_it_keeps_working_when_the_ai_service_does_not(asha, monkeypatch):
         assert "not sure" in said["content"] and said["suggestions"]
     assert len(calls) == 3, "nobody may use up the free questions of everybody else"
     monkeypatch.setenv("LLM_PROVIDER", "openai")
-    assert "3 people are coming" in asha.ask(wid, "எத்தனை பேர் வராங்க?")["content"]
+    assert "3 people are coming" in asha.ask(wid, "How many people are coming?")["content"]
+    assert "3 பேர் வருகிறார்கள்" in asha.ask(wid, "எத்தனை பேர் வராங்க?")["content"]
 
 
 def test_an_approved_change_happens_once(asha, monkeypatch):
@@ -311,7 +312,7 @@ WEBSITE = Path(__file__).parents[2] / "frontend" / "src"
 def test_every_button_it_names_is_on_the_website():
     screens = "\n".join(p.read_text(encoding="utf-8") for p in WEBSITE.rglob("*.tsx")) + (WEBSITE / "lib.ts").read_text(encoding="utf-8")
     screens = screens.replace("&amp;", "&").replace("&apos;", "'")
-    texts = [text for _, text, _, _ in answers.GUIDES.values()] + [Path(answers.__file__).read_text(encoding="utf-8").split("# ── Answers ─")[1]]
+    texts = [text for _, text, _, _ in answers.GUIDES.values()] + [text for _, text, _ in answers.PAGES] + [Path(answers.__file__).read_text(encoding="utf-8").split("# ── Answers ─")[1]]
     named = {n for text in texts for n in re.findall(r"“([^”{]+)”", text)}
     assert len(named) > 50
     assert not {n for n in named if n not in screens}

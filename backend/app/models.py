@@ -767,6 +767,7 @@ class AssistantChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     preferredLanguage: AssistantLanguage = "auto"
     eventId: Optional[str] = None
+    currentPath: Optional[str] = Field(default=None, max_length=300)  # the page they are looking at
 
 
 class SpeakRequest(BaseModel):

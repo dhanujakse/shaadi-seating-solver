@@ -133,7 +133,7 @@ def test_tamil_query_followup_and_couple_redaction(client: TestClient):
     res1 = client.post(
         f"/api/weddings/{wid}/assistant/chat",
         headers=hdrs,
-        json={"message": "என்னோட reception-க்கு எத்தனை பேர் confirm பண்ணிருக்காங்க?", "preferredLanguage": "ta"},
+        json={"message": "என்னோட reception-க்கு சென்னையிலிருந்து எத்தனை பேர் confirm பண்ணிருக்காங்க?", "preferredLanguage": "ta"},
     )
     assert res1.status_code == 200
     assert "confirm" in res1.json()["message"]["content"]
@@ -301,7 +301,7 @@ def test_workspace_level_create_wedding_when_no_data(client: TestClient):
         return llm.LlmResult(content="I prepared a preview to create Arjun & Meera wedding.")
 
     _use(create_llm)
-    res = client.post("/api/assistant/chat", headers=hdrs, json={"message": "Create a wedding for Arjun & Meera"})
+    res = client.post("/api/assistant/chat", headers=hdrs, json={"message": "Create a wedding for Arjun & Meera, two days after Christmas"})
     assert res.status_code == 200
     act = res.json()["message"]["pendingAction"]
     assert act["kind"] == "create_wedding"
@@ -358,3 +358,98 @@ def test_voice_transcribe_and_speak_multilingual(client: TestClient):
     assert ok_tts.status_code == 200
     assert ok_tts.headers["content-type"].startswith("audio/mpeg")
     assert ok_tts.content == b"ID3mockmp3bytes"
+
+
+def test_builtin_no_ai_knowledge_plan_multilingual_and_create(client: TestClient, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "builtin")
+    s = _register_and_seed(client, "noai@example.com")
+    wid = s["wedding"]["weddingId"]
+    hdrs = s["headers"]
+
+    # No AI service is used
+    st = client.get("/api/assistant/status", headers=hdrs)
+    assert st.status_code == 200
+    assert st.json()["configured"] is False
+
+    # 1. Context-aware How-It-Works / Next-step reply
+    how = client.post(
+        f"/api/weddings/{wid}/assistant/chat",
+        headers=hdrs,
+        json={"message": "How does VivahSthan work and what is my next step?"},
+    )
+    assert how.status_code == 200
+    assert "Next: " in how.json()["message"]["content"]
+
+    # 2. How to upload Excel / QR invitation guidance
+    excel = client.post(
+        f"/api/weddings/{wid}/assistant/chat",
+        headers=hdrs,
+        json={"message": "How do I use the Excel upload option?"},
+    )
+    assert excel.status_code == 200
+    assert "Name, Family name and Who" in excel.json()["message"]["content"]
+
+    # 3. Live Reception confirmed count in Tamil (zero AI API call!)
+    ta = client.post(
+        f"/api/weddings/{wid}/assistant/chat",
+        headers=hdrs,
+        json={"message": "என்னோட reception-க்கு எத்தனை பேர் confirm பண்ணிருக்காங்க?"},
+    )
+    assert ta.status_code == 200
+    assert "பேர் வருகிறார்கள்" in ta.json()["message"]["content"]
+
+    # 4. Seating plan status & preview creation without AI
+    plan = client.post(
+        f"/api/weddings/{wid}/assistant/chat",
+        headers=hdrs,
+        json={"message": "What is the seating plan status?"},
+    )
+    assert plan.status_code == 200
+    assert plan.json()["message"]["content"] and "not sure" not in plan.json()["message"]["content"]
+
+    # 5. Workspace-level sample wedding creation without AI
+    ws = client.post(
+        "/api/assistant/chat",
+        headers=hdrs,
+        json={"message": "Create a sample wedding"},
+    )
+    assert ws.status_code == 200
+    assert ws.json()["message"]["pendingAction"]["kind"] == "create_sample_wedding"
+
+    # 6. Multi-turn wedding creation ("add a wedding" -> reply with names & date)
+    turn1 = client.post(
+        "/api/assistant/chat",
+        headers=hdrs,
+        json={"message": "I want to add a wedding"},
+    )
+    assert turn1.status_code == 200
+    assert turn1.json()["message"]["pendingAction"] is None
+
+    turn2 = client.post(
+        "/api/assistant/chat",
+        headers=hdrs,
+        json={"message": "Deepak & Ananya, Dec 27 2026"},
+    )
+    assert turn2.status_code == 200
+    act = turn2.json()["message"]["pendingAction"]
+    assert act["kind"] == "create_wedding"
+    assert "Deepak & Ananya" in act["title"]
+    assert act["payload"]["startDate"] == "2026-12-27"
+
+    # 7. Walkthrough & specific feature explanation queries without AI
+    walk = client.post(
+        "/api/assistant/chat",
+        headers=hdrs,
+        json={"message": "Give me a walkthrough of this app"},
+    )
+    assert walk.status_code == 200
+    assert "Add a wedding" in walk.json()["message"]["content"]
+
+    # 8. Screen-aware "How do I use this page?" explanation
+    page_q = client.post(
+        f"/api/weddings/{wid}/assistant/chat",
+        headers=hdrs,
+        json={"message": "How do I use this page?", "currentPath": f"/app/weddings/{wid}/events/e1/seating"},
+    )
+    assert page_q.status_code == 200
+    assert "This is Seating" in page_q.json()["message"]["content"]

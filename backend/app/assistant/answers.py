@@ -31,6 +31,7 @@ class Reply:
     suggestions: List[str] = field(default_factory=list)
     sure: bool = True  # every word of the question was understood
     order: bool = False  # "delete Meera" rather than "how do I delete somebody?"
+    language: str = "en"
 
 
 # ── The words people use ──────────────────────────────────────────────────────
@@ -88,15 +89,16 @@ WORDS: Dict[str, str] = {
     "help": "help|what can you do|how can you help|who are you",
     "hello": "hi|hii|hello|hey|vanakkam|namaste|good morning|good afternoon|good evening|வணக்கம்|नमस्ते",
     "thanks": "thanks|thank you|thankyou|ok|okay|nandri|super|great|good|bye",
+    "page": "walkthrough|walk through|walk me through|tour|overview|this page|this screen|this option|page|screen|here",
     "wedding": "wedding|weddings|marriage|marriages|kalyanam|shaadi|கல்யாணம்|शादी",
     "sample": "sample|demo|example wedding",
 }
 FILLER = set(
     "a an the of for in on to at is are am was were be been do does did done have has had having we our us i my me you your it its this that these those there here and or with from by please can "
-    "could would will shall should may s t re ve ll d m all any some now so just also currently right today how what which list show tell give get see find check know want need about their they them "
-    "yet still enough button set space spaces forgot use uses using used details two three say tell said try own anyone anybody everyone everybody nobody already than again really actually tomorrow tonight he she his her as if up into onto inside one more each every another other others out going go if then than when after before not no yes sir madam app website application site bot chatbot "
+    "could would will shall should may s t re ve ll d m all any some now so just also currently right today how what which list show tell give get see find check know want need about explain describe mean means work works their they them "
+    "yet still enough button set space spaces forgot use uses using used details two three say tell said try own anyone anybody everyone everybody nobody already than again really actually tomorrow tonight he she his her as if up into onto inside one more each every another other others out going go if then than when after before not no yes sir madam app website application site bot chatbot vivahsthan vivah sthan "
     "க்கு என்னோட எனக்கு என் என்ன பண்ணிருக்காங்க பண்ண வேண்டும் இருக்காங்க ல இல் நான் ஒரு enna naan oru en ennoda ku la irukanga irukku "
-    "मेरी मेरा मेरे में मैं की का के को से है हैं करें करना करूं और एक mein hai hain ka ki ke ko se ek".split()
+    "मेरी मेरा मेरे में मैं की का के को से है हैं करें करना करूं और एक mein hai hain ka ki ke ko se ek लिए हमारे हमारी कृपया चाहिए liye".split()
 )
 KNOWN_EVENTS = "reception sangeet mehendi mehndi haldi baraat muhurtham muhurat engagement nichayathartham cocktail nalangu".split()
 
@@ -213,6 +215,8 @@ def choose(q: Question) -> str:
     asks = h("many") or h("who") or h("when") or (h("where") and not h("how"))
     does = h("add") or h("delete") or h("change")
     someone = h("guest") or h("family") or h("kids") or h("seniors") or h("adults") or bool(q.people) or bool(q.group)
+    if h("page") and has <= {"page", "how", "help", "next", "why", "event", "keep", "wedding"} and not (someone or q.events):
+        return "page"
     if h("foodtype"):
         return "food_type"
     if h("again"):
@@ -556,8 +560,21 @@ LOOKUPS: Dict[str, str] = {
     "twice": "Is anybody on my list twice?",
     "events": "Which events do we have, and when?",
     "next": "What should I do next?",
+    "page": "How do I use this page?",
 }
 ASKS: Dict[str, str] = {**LOOKUPS, **{k: g[0] for k, g in GUIDES.items()}}
+
+# What each page is for: (how its address ends, the text, what to ask next)
+PAGES: List[Tuple[str, str, List[str]]] = [
+    (r"/events", "This is Events. Here you add each celebration, with its date, time and venue.\n• “Add an event” is for the Reception, the Sangeet and so on.\n• “Add a venue” is for the place, how many people it holds, and its parking spaces.\n• “Change” and “Delete” are under each one.", ["add_event", "add_venue"]),
+    (r"/guests/about", "Here you tell us who each family is to the couple.\n• Tap once for each family: close family, friend, VIP and so on.\n• Under “Where would they like to sit?” choose near the stage, the entrance or a restroom.\nThe seating plan uses this.", ["wishes", "make_plan"]),
+    (r"/guests", "This is your guest list.\n• “Add a guest” is for one person, “Add a list” for an Excel file.\n• Choose Coming or Not coming next to a name when somebody tells you.\n• “Change” is for everything else, also to remove a guest.", ["add_guest", "upload_list", "delete_guest"]),
+    (r"/invitation", "This is Invitation. It has one QR code and one link for all your guests.\n• “Share on WhatsApp” or “Download picture” to send it.\n• The replies appear on this page, and in your guest list.\n• “Make a new QR code” makes the old one stop working.", ["invite", "stop_replies"]),
+    (r"/seating", "This is Seating, for one event at a time.\n1. “Change the room” adds tables, the stage, the entrance and restrooms.\n2. “Check or change the rules” is for people who must sit together or apart.\n3. “Make the seating plan” gives everyone a seat.\n4. Tap a person to see why they sit there, or to move them.\n5. “Publish” shows the plan to the couple.", ["add_table", "make_plan", "publish"]),
+    (r"/parking", "This is Parking. It compares the vehicles we expect with the spaces at the venue.\n• We count them from the replies. You can add your own estimate.\n• “Change the venue or its spaces” is for the numbers of the venue.", ["parking", "parking_spaces"]),
+    (r"/plan", "This is the finished plan, table by table. “Print” makes a paper copy, and “Download for Excel” makes a file.", ["print"]),
+    (r"/settings", "This is Settings. You can change the names, the dates and the guest groups, and make a login for the couple. “Delete wedding” is at the bottom.", ["settings", "couple_login"]),
+]
 COUPLE_CAN_ASK = ("coming", "ages", "food", "events", "parking")
 
 
@@ -565,7 +582,8 @@ COUPLE_CAN_ASK = ("coming", "ages", "food", "events", "parking")
 class Wed:
     """One wedding, read from the database when it is needed."""
 
-    def __init__(self, wedding: Wedding, user: User, page_event: Optional[str]):
+    def __init__(self, wedding: Wedding, user: User, page_event: Optional[str], path: str = ""):
+        self.path = path  # the page they are looking at
         self.wedding, self.user, self.is_couple = wedding, user, user.role != "organizer"
         wid = wedding.weddingId
         self.events, self.guests = repo.list_events(wid), repo.list_guests(wid)
@@ -791,6 +809,13 @@ def next_step(w: Wed) -> Reply:
     return Reply("next", f"Next: {todo[0]['title']}. {todo[0]['hint']}\n\n{listed}", [_link("Take me there", todo[0]["link"])], [ASKS[how]])
 
 
+def this_page(w: Wed) -> Reply:
+    found = None if w.is_couple else next((p for p in PAGES if re.search(p[0] + "/?$", w.path)), None)
+    if not found:  # the home page of the wedding, and everything the couple sees
+        return next_step(w)
+    return Reply("page", found[1], [], [ASKS[k] for k in found[2]])
+
+
 LOOK: Dict[str, Callable[[Wed, Question, List[Event]], Reply]] = {
     "coming": _coming, "ages": _ages, "food": _food, "wheelchair": _wheelchair, "parking": _parking, "events": _events, "twice": _twice, "person": _person,
     "waiting": lambda w, q, e: _by_answer(w, q, e, "waiting"), "not_coming": lambda w, q, e: _by_answer(w, q, e, "not_coming"),
@@ -805,8 +830,8 @@ def starters(w: Optional[Wed], has_weddings: bool = False) -> List[str]:
     if w.is_couple:
         return [LOOKUPS[k] for k in COUPLE_CAN_ASK]
     if not w.guests:
-        return [LOOKUPS["next"], ASKS["upload_list" if w.wedding.guestSource == "list" else "invite"], ASKS["add_guest"], ASKS["add_table"]]
-    return [LOOKUPS["next"], LOOKUPS["coming"], LOOKUPS["ages"], LOOKUPS["no_seat"], ASKS["add_guest"], ASKS["delete_guest"], ASKS["add_table"]]
+        return [LOOKUPS["next"], LOOKUPS["page"], ASKS["upload_list" if w.wedding.guestSource == "list" else "invite"], ASKS["add_guest"], ASKS["add_table"]]
+    return [LOOKUPS["next"], LOOKUPS["page"], LOOKUPS["coming"], LOOKUPS["ages"], LOOKUPS["no_seat"], ASKS["add_guest"], ASKS["delete_guest"], ASKS["add_table"]]
 
 
 def reply(key: str, w: Wed, q: Question) -> Reply:
@@ -820,6 +845,8 @@ def reply(key: str, w: Wed, q: Question) -> Reply:
         return Reply(key, text, [], [] if key == "thanks" else starters(w)[:5])
     if key == "next":
         return next_step(w)
+    if key == "page":
+        return this_page(w)
     if key == "weddings":
         return workspace_reply(key, w.user, q)
     if key in GUIDES:
@@ -831,6 +858,59 @@ def reply(key: str, w: Wed, q: Question) -> Reply:
     if w.is_couple and key in ONLY_ORGANIZER:
         return _guide_reply("add_guest", w, q)
     return LOOK[key](w, q, q.events or w.events)
+
+
+# ── Numbers in Tamil and Hindi ────────────────────────────────────────────────
+_TAMIL = set("ethana ethanai evlo evalavu varanga varuvanga peru eppadi epdi yepdi kuzhandhai kuzhandhaigal sapadu saapadu irukanga ennoda eppo".split())
+_HINDI = set("kitne kitna kaise bacche mehman kahan khana rahe".split())
+IN_WORDS = ("coming", "ages", "food", "waiting", "not_coming", "chairs", "no_seat")
+
+
+def language_of(message: str) -> str:
+    """ "ta" or "hi", also when it is typed in English letters. Otherwise "en"."""
+    if re.search(r"[\u0B80-\u0BFF]", message):
+        return "ta"
+    if re.search(r"[\u0900-\u097F]", message):
+        return "hi"
+    words = set(same.plain(message).split())
+    return "ta" if words & _TAMIL else "hi" if words & _HINDI else "en"
+
+
+def in_their_language(key: str, w: Wed, q: Question, language: str) -> str:
+    """The numbers people ask for most, in short sentences. Steps stay in English, like the buttons on the screen."""
+    if language == "en" or key not in IN_WORDS or q.missing_event or not w.events or w.is_couple and key in ("chairs", "no_seat"):
+        return ""
+    ta = language == "ta"
+    guests, who = _of_these(w, q)
+    lines = []
+    if who and key not in ("chairs", "no_seat", "food"):
+        lines.append(f"{who}: {len(guests)} பேர்." if ta else f"{who}: {len(guests)} लोग।")
+    elif key == "coming":
+        lines.append(f"விருந்தினர் பட்டியலில் மொத்தம் {len(guests)} பேர்." if ta else f"मेहमानों की सूची में कुल {len(guests)} लोग हैं।")
+    for r in w.rows(q.events or w.events, w.guests if key == "food" else guests):
+        p, ages = r["people"], r["ages"]
+        coming, kids = sum(ages.values()), ages["child"]
+        split = f"பெரியவர்கள் {coming - kids}, குழந்தைகள் {kids}" if ta else f"बड़े {coming - kids}, बच्चे {kids}"
+        waiting = f"{p['waiting']} பேர் இன்னும் பதில் சொல்லவில்லை." if ta else f"{p['waiting']} लोगों ने अभी जवाब नहीं दिया है।"
+        absent = f"{p['declined']} பேர் வரவில்லை." if ta else f"{p['declined']} लोग नहीं आ रहे हैं।"
+        if key == "coming":
+            line = f"{p['confirmed']} பேர் வருகிறார்கள் ({split})." if ta else f"{p['confirmed']} लोग आ रहे हैं ({split})।"
+            line += (f" {waiting}" if p["waiting"] else "") + (f" {absent}" if p["declined"] else "")
+        elif key == "ages":
+            each = (("adults", "பெரியவர்கள்", "वयस्क", ages["adult"]), ("seniors", "முதியவர்கள்", "बुज़ुर्ग", ages["elderly"]), ("kids", "குழந்தைகள்", "बच्चे", kids))
+            parts = ", ".join(f"{tamil if ta else hindi} {n}" for concept, tamil, hindi, n in each if concept in q.has or not q.has & {"adults", "seniors", "kids"})
+            line = f"வருபவர்கள்: {parts}." if ta else f"आने वाले: {parts}।"
+        elif key == "food":
+            line = f"{coming} பேருக்கு சாப்பாடு ({split})." if ta else f"{coming} लोगों के लिए खाना ({split})।"
+        elif key in ("waiting", "not_coming"):
+            line = waiting if key == "waiting" else absent
+        else:
+            tables, seated = tables_of(r["room"]), set(r["room"].assignments.values())
+            chairs, without = sum(capacity_of(t) for t in tables), sum(g.guestId not in seated for g in guests_to_seat(w.guests, r["event"]))
+            line = (f"{len(tables)} மேசைகள், {chairs} நாற்காலிகள். " if ta else f"{len(tables)} मेज़, {chairs} कुर्सियाँ। ") if key == "chairs" else ""
+            line += f"{without} பேருக்கு இன்னும் இடம் இல்லை." if ta else f"{without} मेहमानों को अभी सीट नहीं मिली है।"
+        lines.append(f"{r['event'].name}: {line}")
+    return "\n".join(lines)
 
 
 def find(message: str, w: Wed, last_key: str = "") -> Tuple[Optional[Reply], Question]:
@@ -845,7 +925,10 @@ def find(message: str, w: Wed, last_key: str = "") -> Tuple[Optional[Reply], Que
     if not key:
         return None, q
     r = reply(key, w, q)
-    r.sure = not q.left
+    r.sure, language = not q.left, language_of(message)
+    words = in_their_language(r.key, w, q, language)
+    if words:
+        r.text, r.language = words, language
     r.order = not (q.has & {"how", "many", "who", "when", "where", "why"}) and bool(q.has & {"add", "delete", "change", "keep", "near", "apart", "together"})
     return r, q
 
@@ -859,6 +942,9 @@ def workspace_reply(key: str, user: User, q: Question) -> Reply:
         return Reply(key, text, links or [_link("Add a wedding now", "/app?add=1")], [])
     if key in ("hello", "help", "thanks"):
         return Reply(key, {"hello": "Hello! What would you like to do?", "help": "I can show you how to do things here, step by step. Open a wedding and I can also count your guests.", "thanks": "You are welcome. Ask me any time."}[key], links, [] if key == "thanks" else starters(None, bool(mine)))
+    if key == "page":
+        ways = "Choose one to open it, or “Add a wedding” for a new one." if mine else "Choose “Add a wedding” to begin, or look around a sample wedding first."
+        return Reply(key, f"This page shows all your weddings. {ways}\nYou can also write the names and the date to me, like this: Arjun & Meera, 27 December {date.today().year + 1}", links, [ASKS["add_wedding"], ASKS["sample_wedding"]])
     if key in GUIDES:
         return _guide_reply(key, None, q, links[0]["to"] if len(links) == 1 else "/app")
     if not mine:

@@ -41,6 +41,18 @@ from .memory import new_pending_action, save_pending_action
 _norm = same.plain  # keeps the vowel signs of Tamil and Hindi, so that two different names never look the same
 
 
+AGES = {"elderly": "senior citizen"}
+STATUS = {"confirmed": "coming", "declined": "not coming", "not_responded": "no reply yet"}
+
+
+def _nice(value: str) -> str:
+    """ "27 December 2027" or "6:00 PM". Something that is neither stays, and is refused when it is approved."""
+    try:
+        return answers._time(value) if ":" in value else answers._day(value)
+    except (ValueError, IndexError):
+        return value
+
+
 def _compact(value: Optional[str]) -> str:
     return same.plain(value).replace(" ", "")
 
@@ -650,10 +662,10 @@ def execute_tool(
             new_pending_action(
                 kind="create_event",
                 risk="medium",
-                title=f"Create event: {ev_name}",
-                summary=f"Add {ev_name} on {ev_date} ({payload['startTime']}–{payload['endTime']}).",
+                title=f"Add event: {ev_name}",
+                summary=f"{_nice(ev_date)}, {_nice(payload['startTime'])} to {_nice(payload['endTime'])}.",
                 payload=payload,
-                impact=[f"Expected guests: {payload['expectedAttendance']}", "Creates an editable venue room layout automatically"],
+                impact=[f"Guests expected: {payload['expectedAttendance']}", "You can change the time and choose the venue later, in Events."],
             ),
         )
         return {"previewCreated": True, "actionId": action.actionId, "summary": action.summary}, action
@@ -711,9 +723,9 @@ def execute_tool(
                 kind="add_guest",
                 risk="medium",
                 title=f"Add guest: {gname}",
-                summary=f"Add {gname}{f' ({fam})' if fam else ''} as {payload['ageCategory']} ({payload['attendingStatus']}).",
+                summary=f"{gname}{f', {fam} family' if fam else ''}, {AGES.get(payload['ageCategory'], payload['ageCategory'])}, {STATUS.get(payload['attendingStatus'], payload['attendingStatus'])}.",
                 payload=payload,
-                impact=[f"Category: {payload['category']}", f"Status across events: {payload['attendingStatus']}"],
+                impact=[f"Group: {payload['category']}", "You can change everything later, in Guests."],
                 warnings=warnings,
             ),
         )
@@ -833,15 +845,15 @@ def execute_tool(
                 return {"needsClarification": True, "message": friendly(err)}, None
             new_rule_dict = rule_obj.model_dump()
 
-        problems = rules.preflight(room, guests, ev)
+        problems = [p.message for p in rules.preflight(room, guests, ev)]
         need_count = len(rules.guests_to_seat(guests, ev))
         chair_count = sum(rules.capacity_of(t) for t in rules.tables_of(room))
         impact = [
-            f"Event: {ev.name} ({need_count} guests to seat across {chair_count} chairs)",
-            f"Preserve existing seats: {'Yes (minimal disruption)' if args.get('preserve_existing', True) else 'No (fresh arrangement)'}",
+            f"{need_count} guests to seat, {chair_count} chairs in the room",
+            "People who already have a good seat keep it as far as possible" if args.get("preserve_existing", True) else "Everyone gets a new seat",
         ]
         if args.get("keep_elderly_near_entrance"):
-            impact.append("Set senior guests' preference to sit near the entrance + high short-walk priority")
+            impact.append("Seniors sit near the entrance")
         if new_rule_dict:
             impact.append(f"Add a seating rule: {sr['subject_value']}, {sr['kind']} {sr.get('other_value') or sr.get('place') or ''}".strip())
         if wedding.guestSource == "list" and not ev.rulesCheckedAt and not new_rule_dict:
@@ -853,8 +865,8 @@ def execute_tool(
             new_pending_action(
                 kind="seating_plan",
                 risk="medium",
-                title=f"Optimize seating for {ev.name}",
-                summary=args.get("instruction_summary") or f"Run seating optimizer for {ev.name}.",
+                title=f"Make the seating plan: {ev.name}",
+                summary=args.get("instruction_summary") or f"Everyone who is coming to {ev.name} gets a seat.",
                 payload={
                     "eventId": ev.eventId,
                     "preserveExisting": bool(args.get("preserve_existing", True)),
@@ -887,8 +899,8 @@ def execute_tool(
             if rm and g.guestId in rm.assignments.values():
                 seated_in.append(ev.name)
         impact = [
-            f"Guest: {g.name} ({g.familyGroupName or g.category})",
-            f"Currently seated in: {', '.join(seated_in) if seated_in else 'No event seats assigned'}",
+            f"Family or group: {g.familyGroupName or g.category}",
+            f"Has a seat at: {', '.join(seated_in)}" if seated_in else "Has no seat yet",
         ]
         action = save_pending_action(
             wid,
@@ -896,11 +908,11 @@ def execute_tool(
             new_pending_action(
                 kind="delete_guest",
                 risk="high",
-                title=f"Delete guest: {g.name}",
-                summary=f"Permanently remove {g.name} from {wedding.name} and free any assigned seats.",
+                title=f"Remove guest: {g.name}",
+                summary=f"{g.name} leaves your guest list.",
                 payload={"guestId": g.guestId, "guestName": g.name},
                 impact=impact,
-                warnings=["This removes the guest from all events and frees their assigned chairs."],
+                warnings=["They leave every event, and their chair becomes free. This cannot be undone."],
             ),
         )
         return {"previewCreated": True, "actionId": action.actionId, "impact": impact}, action
@@ -934,7 +946,7 @@ def apply_pending_action(
         repo.create_layout(wedding_routes.empty_room(event))
         repo.save_event(event)
         repo.audit(wid, user.username, f"assistant created event {event.name}")
-        return {"summary": f"Created event '{event.name}' on {event.date}.", "eventId": event.eventId}
+        return {"summary": f"{event.name} was added.", "eventId": event.eventId}
 
     if action.kind == "create_venue":
         body = VenueCreate(**p)
@@ -967,7 +979,7 @@ def apply_pending_action(
         guest.notSameAs = [g.guestId for g in same.Known(guests).all(body.name, body.familyGroupName)]
         repo.save_guests([guest])
         repo.audit(wid, user.username, f"assistant added guest {guest.name}")
-        return {"summary": f"Added {guest.name} to the guest list.", "guestId": guest.guestId}
+        return {"summary": f"{guest.name} was added to the guest list.", "guestId": guest.guestId}
 
     if action.kind == "update_attendance":
         ev_id = p["eventId"]
@@ -1033,7 +1045,7 @@ def apply_pending_action(
         if not job:
             raise stop(409, "A seating plan is already being made right now.", "BUSY")
         repo.audit(wid, user.username, f"assistant started seating plan {ev_id}")
-        return {"summary": f"Started the seating optimizer for {ev.name}.", "jobId": job.jobId}
+        return {"summary": f"Making the seating plan for {ev.name}.", "jobId": job.jobId}
 
     if action.kind == "delete_guest":
         g = repo.get_guest(p["guestId"])
@@ -1041,7 +1053,7 @@ def apply_pending_action(
             raise stop(404, "That guest no longer exists.", "NOT_FOUND")
         repo.delete_guest(g)
         repo.audit(wid, user.username, f"assistant deleted guest {g.name}")
-        return {"summary": f"Removed {g.name} from the wedding."}
+        return {"summary": f"{g.name} was removed."}
 
     raise stop(400, "Unsupported pending action.", "INVALID")
 
@@ -1144,10 +1156,10 @@ def execute_workspace_tool(
             new_pending_action(
                 kind="create_wedding",
                 risk="medium",
-                title=f"Create wedding: {payload['name']}",
-                summary=f"Create '{payload['name']}' from {start_date} to {end_date}.",
+                title=f"Add wedding: {payload['name']}",
+                summary=f"It starts on {_nice(start_date)}" + (f" and ends on {_nice(end_date)}." if end_date != start_date else "."),
                 payload=payload,
-                impact=[f"Guest entry mode: {'Invitation QR link' if guest_source == 'ask' else 'Spreadsheet list'}"],
+                impact=["Guests reply with a QR code" if guest_source == "ask" else "You have your own guest list", "You can change this and the dates later, in Settings."],
             ),
         )
         return {"previewCreated": True, "actionId": action.actionId, "summary": action.summary}, action
@@ -1159,10 +1171,10 @@ def execute_workspace_tool(
             new_pending_action(
                 kind="create_sample_wedding",
                 risk="medium",
-                title="Create sample wedding to explore",
-                summary="Create a full sample wedding with events, venue layout, and 400 guests.",
+                title="Add a sample wedding",
+                summary="A wedding with two events, a venue and 400 guests, to try things out.",
                 payload={},
-                impact=["Ready immediately for seating optimization, parking, and multilingual Q&A"],
+                impact=["You can delete it at any time, in Settings."],
             ),
         )
         return {"previewCreated": True, "actionId": action.actionId, "summary": action.summary}, action
@@ -1190,8 +1202,8 @@ def apply_workspace_action(
                 updatedAt=now,
             )
         )
-        return {"summary": f"Created '{w.name}'. Opening your wedding workspace now.", "createdWeddingId": w.weddingId}
+        return {"summary": f"{w.name} was added. Opening it now.", "createdWeddingId": w.weddingId}
     if action.kind == "create_sample_wedding":
         w = create_sample_wedding(repo, user.username, user.name)
-        return {"summary": f"Created '{w.name}'. Opening your wedding workspace now.", "createdWeddingId": w.weddingId}
+        return {"summary": f"{w.name} was added. Opening it now.", "createdWeddingId": w.weddingId}
     raise stop(400, "Unsupported workspace action.", "INVALID")

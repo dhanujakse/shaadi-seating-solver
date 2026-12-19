@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
 from ..access import current_user, found, our_wedding, stop
-from ..assistant import answers, helper, llm, memory, tools, voice
+from ..assistant import answers, helper, llm, memory, orders, tools, voice
 from ..models import (
     AssistantActionConfirmRequest,
     AssistantChatRequest,
@@ -141,14 +141,15 @@ def _own_is_enough(own: Optional[answers.Reply], message: str, cfg: Dict[str, An
     if own is None:
         return False
     if cfg["configured"] and not cfg["onlyPicks"]:  # the model can do more: prepare a change, or answer in Tamil
-        return own.sure and not own.order and not _other_letters(message)
+        return own.sure and not own.order and (own.language != "en" or not _other_letters(message))
     return own.sure or own.key in answers.GUIDES
 
 
 def _converse(scope: str, user: User, body: AssistantChatRequest, own: Optional[answers.Reply], usual: List[str], agent: Callable[[List[Dict[str, Any]]], Dict[str, Any]],
-              pick: Callable[[], Optional[answers.Reply]], state: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+              pick: Callable[[], Optional[answers.Reply]], state: Dict[str, Any], context: Dict[str, Any], prepared: orders.Prepared) -> Dict[str, Any]:
     message, cfg = body.message.strip(), llm.active_config()
-    reply, smart = (own if _own_is_enough(own, message, cfg) else None), None
+    reply, change = prepared or (own if _own_is_enough(own, message, cfg) else None, None)
+    smart = None
     if reply is None and cfg["configured"] and memory.may_ask_ai(user.username):
         try:
             if cfg["onlyPicks"]:
@@ -165,7 +166,7 @@ def _converse(scope: str, user: User, body: AssistantChatRequest, own: Optional[
         answer = memory.make_message("assistant", smart["text"], language=body.preferredLanguage, tool_trace=smart["trace"], pending_action=smart["pending"])
         context.pop("lastAnswer", None)
     else:
-        answer = memory.make_message("assistant", reply.text, language="en", links=reply.links, suggestions=reply.suggestions)
+        answer = memory.make_message("assistant", reply.text, language=reply.language, pending_action=change, links=reply.links, suggestions=reply.suggestions)
         context["lastAnswer"] = reply.key
     memory.save_state(scope, user.username, [*state["messages"], said, answer], context)
     return {"message": answer, "provider": cfg["provider"] if smart else "", "model": cfg["model"] if smart else "", "context": context}
@@ -213,7 +214,7 @@ def workspace_assistant_chat(body: AssistantChatRequest, user: User = Depends(cu
         key, _ = helper.pick(body.message, [], [])
         return answers.workspace_reply(key, user, q) if key else None
 
-    return _converse(WORKSPACE, user, body, own, answers.starters(None), agent, pick, memory.load_state(WORKSPACE, user.username), {})
+    return _converse(WORKSPACE, user, body, own, answers.starters(None), agent, pick, memory.load_state(WORKSPACE, user.username), {}, orders.in_workspace(body.message, user, own))
 
 
 @router.post("/assistant/actions/{action_ref}/confirm")
@@ -275,7 +276,7 @@ def assistant_chat(body: AssistantChatRequest, wedding: Wedding = Depends(our_we
     context: Dict[str, Any] = dict(state["context"])
     if body.eventId:
         context["lastEventId"] = body.eventId
-    w = answers.Wed(wedding, user, body.eventId)
+    w = answers.Wed(wedding, user, body.eventId, body.currentPath or "")
     own, q = answers.find(body.message, w, context.get("lastAnswer", ""))
 
     def agent(messages: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -286,7 +287,7 @@ def assistant_chat(body: AssistantChatRequest, wedding: Wedding = Depends(our_we
         key, event = helper.pick(body.message, w.guests, [e.name for e in w.events])
         return answers.reply(key, w, replace(q, events=[e for e in w.events if e.name == event] or q.events)) if key else None
 
-    return _converse(wedding.weddingId, user, body, own, answers.starters(w), agent, pick, state, context)
+    return _converse(wedding.weddingId, user, body, own, answers.starters(w), agent, pick, state, context, orders.in_wedding(body.message, w, q, own, context))
 
 
 @router.post("/weddings/{wedding_id}/assistant/actions/{action_ref}/confirm")

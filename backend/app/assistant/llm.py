@@ -1,5 +1,6 @@
 """The AI models the chatbot can ask. All are optional: without one it still gives its own answers (answers.py).
 
+builtin  none: only our own answers.
 groq     Qwen, free without a card. Used as a helper that only picks one of our answers (helper.py).
 ollama   Qwen on your own computer, free. Nothing leaves the computer.
 openai   paid by use.
@@ -72,12 +73,14 @@ def _key(provider: str) -> str:
 
 def active_config() -> Dict[str, Any]:
     explicit = os.getenv("LLM_PROVIDER", "").strip().lower()
-    if explicit in ("groq", "openai", "ollama"):
+    if explicit in ("builtin", "groq", "openai", "ollama"):
         provider = explicit
     else:  # whichever is set up, the free one first
         provider = next((p for p in SERVICES if _key(p)), "ollama" if os.getenv("OLLAMA_BASE_URL", "").strip() else "openai")
 
-    if provider == "ollama":
+    if provider == "builtin":
+        base_url, model, configured = "", "", False
+    elif provider == "ollama":
         base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
         model = os.getenv("OLLAMA_MODEL") or os.getenv("LLM_MODEL") or "qwen2.5:3b"
         configured = True

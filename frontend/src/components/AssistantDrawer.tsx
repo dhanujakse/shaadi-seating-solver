@@ -24,6 +24,11 @@ import {
 } from '../utils/voiceService';
 import { Badge, Button, Notice } from './kit';
 
+/** An AI model writes **bold** words with stars. */
+function Formatted({ text }: { text: string }) {
+  return <>{text.split(/\*\*([^*\n]+)\*\*/g).map((part, i) => (i % 2 ? <strong key={i}>{part}</strong> : part))}</>;
+}
+
 /** Full standing wedding-concierge robot character with a waving hand. */
 export function StandingAssistantBot({
   className = 'h-24 w-20',
@@ -333,6 +338,7 @@ export default function AssistantDrawer({
         message: text,
         preferredLanguage: 'auto',
         eventId,
+        currentPath: window.location.pathname,
       });
       setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
       if (autoSpeak) {
@@ -627,7 +633,7 @@ export default function AssistantDrawer({
                         : 'border border-[#E4DEC9] bg-white text-[#10291F]'
                     }`}
                   >
-                    {msg.content}
+                    {isUser ? msg.content : <Formatted text={msg.content} />}
                   </div>
 
                   {!isUser && (

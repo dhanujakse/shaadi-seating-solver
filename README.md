@@ -22,7 +22,7 @@ Copy `.env.example` to `.env` (in this folder, not in `backend/`) and fill in wh
 
 ### Optional: an AI model for the chatbot
 
-The chatbot (the robot in the corner) counts guests and explains every step by itself, for free. For unusual questions it can ask an AI model. `.env.example` lists the choices: Qwen on Groq (free), Qwen on your own computer (free), or OpenAI (paid).
+The chatbot (the robot in the corner) counts guests (also in Tamil and Hindi), explains every step and prepares simple changes by itself, for free. For unusual questions it can ask an AI model. `.env.example` lists the choices: Qwen on Groq (free), Qwen on your own computer (free), or OpenAI (paid).
 
 ## How it is used
 
@@ -53,7 +53,7 @@ These are met as well as possible, and the organizer can change how much each on
 ```
 backend/app/routes/    the API, by screen
 backend/app/solver/    the seating planner (Google OR-Tools), following docs/hall-seating-rules.pdf
-backend/app/assistant/ the chatbot: answers.py is what it knows by itself
+backend/app/assistant/ the chatbot: answers.py is what it knows by itself, orders.py the changes it can prepare
 backend/app/repo.py    everything that is saved; SQLite here, DynamoDB on AWS
 frontend/src/pages/    one file per screen
 frontend/src/components/homepage/   the scenes of the home page

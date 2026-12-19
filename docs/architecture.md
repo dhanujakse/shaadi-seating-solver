@@ -143,11 +143,12 @@ Lambda has fewer processors. It will still seat everyone, but the last improveme
 
 A question goes through these steps, and stops at the first one that answers it:
 
-1. **Our own answers** (`answers.py`). Counts come from the database, and steps name the buttons on the screen. Free, at once, and no outside service sees the question. A count is only given if every word was understood, so "how many guests are from Chennai" never gets the number of all guests. A test checks that every button it names is on the website.
-2. **An AI model**, if one is set up.
+1. **A change in one sentence** (`orders.py`), such as "Add guest Priya from the Iyer family", "Create event Haldi on 18 January" or "Arjun & Meera, 27 December 2027". It is only prepared: nothing is saved until the organizer chooses "Yes, do it". If any part of the sentence is unclear, the steps are shown instead.
+2. **Our own answers** (`answers.py`). Counts come from the database, and steps name the buttons on the screen. Free, at once, and no outside service sees the question. A count is only given if every word was understood, so "how many guests are from Chennai" never gets the number of all guests. A test checks that every button it names is on the website. "How do I use this page?" explains the page the person is on. Numbers come back in Tamil or Hindi when the question is in that language; steps are in English, like the buttons.
+3. **An AI model**, if one is set up.
    - *Qwen on Groq* (`helper.py`) only says which of our answers fits. It is sent the question, with guest names, phone numbers and email addresses hidden, and the names of the events.
    - *Ollama or OpenAI* can look things up with the tools in `tools.py`, which check who is asking, and can prepare a change. Nothing is saved until the organizer chooses "Yes, do it". They are sent guest names, but never phone numbers.
-3. **A few questions to choose from**, when nothing fits or the service does not answer.
+4. **A few questions to choose from**, when nothing fits or the service does not answer.
 
 Each person can ask the AI model 60 questions a day (`ASSISTANT_DAILY_LIMIT`), so nobody can use up the credit. Conversations are deleted after a week, or with the wedding. The couple gets counts, but no lists of names and nothing from an unpublished plan.
 
