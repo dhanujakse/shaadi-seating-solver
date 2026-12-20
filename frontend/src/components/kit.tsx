@@ -59,30 +59,36 @@ export function Notice({ tone = 'info', title, children, action }: { tone?: Tone
 }
 
 const FIELD = 'w-full min-h-11 rounded-xl border border-[#CFC7B2] bg-white px-3.5 py-2.5 text-base text-[#10291F] placeholder:text-[#8A8982] focus:border-[#193B2D] focus:outline-none focus:ring-2 focus:ring-[#CBD8C6]';
+const FIELD_ERROR = 'border-[#B83B2E] focus:border-[#B83B2E] focus:ring-[#F4D6D2]';
 
-function Field({ label, hint, children }: { label?: string; hint?: string; children: (link: { id: string; 'aria-describedby'?: string }) => React.ReactNode }) {
+function Field({ label, hint, error, children }: { label?: string; hint?: string; error?: string; children: (link: { id: string; 'aria-describedby'?: string; 'aria-invalid'?: true; className?: string }) => React.ReactNode }) {
   const id = useId();
+  const describedBy = error ? `${id}-error` : hint ? `${id}-hint` : undefined;
   return (
     <div>
       {label && <label htmlFor={id} className="mb-1.5 block text-sm font-semibold text-[#36463D]">{label}</label>}
-      {children({ id, ...(hint && { 'aria-describedby': `${id}-hint` }) })}
-      {hint && <p id={`${id}-hint`} className="mt-1 text-sm text-[#5C6860]">{hint}</p>}
+      {children({ id, ...(describedBy && { 'aria-describedby': describedBy }), ...(error && { 'aria-invalid': true }), className: error ? FIELD_ERROR : '' })}
+      {error ? (
+        <p id={`${id}-error`} role="alert" className="mt-1 text-xs font-medium text-[#9A342B]">{error}</p>
+      ) : (
+        hint && <p id={`${id}-hint`} className="mt-1 text-sm text-[#5C6860]">{hint}</p>
+      )}
     </div>
   );
 }
-type FieldProps = { label?: string; hint?: string };
+type FieldProps = { label?: string; hint?: string; error?: string };
 
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement> & FieldProps>(function Input(
-  { label, hint, className = '', ...props },
+  { label, hint, error, className = '', ...props },
   ref,
 ) {
-  return <Field label={label} hint={hint}>{(link) => <input ref={ref} className={`${FIELD} ${className}`} {...link} {...props} />}</Field>;
+  return <Field label={label} hint={hint} error={error}>{(link) => <input ref={ref} {...props} id={link.id} aria-describedby={link['aria-describedby']} aria-invalid={link['aria-invalid']} className={`${FIELD} ${link.className} ${className}`} />}</Field>;
 });
-export function TextArea({ label, hint, className = '', ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement> & FieldProps) {
-  return <Field label={label} hint={hint}>{(link) => <textarea rows={3} className={`${FIELD} ${className}`} {...link} {...props} />}</Field>;
+export function TextArea({ label, hint, error, className = '', ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement> & FieldProps) {
+  return <Field label={label} hint={hint} error={error}>{(link) => <textarea rows={3} {...props} id={link.id} aria-describedby={link['aria-describedby']} aria-invalid={link['aria-invalid']} className={`${FIELD} ${link.className} ${className}`} />}</Field>;
 }
-export function Select({ label, hint, className = '', children, ...props }: React.SelectHTMLAttributes<HTMLSelectElement> & FieldProps) {
-  return <Field label={label} hint={hint}>{(link) => <select className={`${FIELD} ${className}`} {...link} {...props}>{children}</select>}</Field>;
+export function Select({ label, hint, error, className = '', children, ...props }: React.SelectHTMLAttributes<HTMLSelectElement> & FieldProps) {
+  return <Field label={label} hint={hint} error={error}>{(link) => <select {...props} id={link.id} aria-describedby={link['aria-describedby']} aria-invalid={link['aria-invalid']} className={`${FIELD} ${link.className} ${className}`}>{children}</select>}</Field>;
 }
 
 export function Check({ label, hint, ...props }: Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> & { label: string; hint?: string }) {
@@ -210,5 +216,26 @@ export function TalkProvider({ children }: { children: React.ReactNode }) {
         </div>
       </Modal>
     </TalkContext.Provider>
+  );
+}
+
+/** Crisp International Symbol of Access (wheelchair) icon for accessibility controls and badges. */
+export function WheelchairIcon({ className = 'h-4 w-4' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden
+    >
+      <circle cx="10.8" cy="4.5" r="1.75" fill="currentColor" stroke="none" />
+      <path d="M10.5 8.2v6h5.3l2.2 5 1.5-.4" />
+      <path d="M10.5 11.2h4" />
+      <path d="M13.5 17.8A4.2 4.2 0 1 1 8.4 12.4" />
+    </svg>
   );
 }

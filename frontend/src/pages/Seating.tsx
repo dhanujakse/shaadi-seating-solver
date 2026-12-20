@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
-import { Accessibility, ArrowLeft, ArrowRightLeft, Box, Check as Tick, Eye, Footprints, History, Loader2, Map as MapIcon, Pencil, Plus, Printer, Redo2, RotateCcw, Route, Trash2, TriangleAlert, Undo2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRightLeft, Box, Check as Tick, Eye, Footprints, History, Loader2, Map as MapIcon, Pencil, Plus, Printer, Redo2, RotateCcw, Route, Trash2, TriangleAlert, Undo2, X } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { EventTabs, useEventRow, useWorkspace } from '../components/AppShell';
 import Character from '../components/Character';
@@ -11,7 +11,7 @@ import RoomTools from '../components/RoomTools';
 import SeatingRules, { OwnRules } from '../components/SeatingRules';
 import { ChangeList } from '../components/SeatsBar';
 import WheelchairPlacementModal from '../components/WheelchairPlacementModal';
-import { Badge, Button, Card, Check, Input, Loading, Modal, Notice, PageTitle, Select, useTalk } from '../components/kit';
+import { Badge, Button, Card, Check, Input, Loading, Modal, Notice, PageTitle, Select, WheelchairIcon, useTalk } from '../components/kit';
 import { ANSWERS, count, messageOf, niceMoment, simpleAnswer, useAction, useLoad } from '../lib';
 import { COUPLE, PIECES, familyOf, hostFamilies, kindOf, newPiece, withObjects } from '../room';
 import type { EventRow, Guest, PlanResult, PlanStatus, Room, RoomObject, Seat, TemplateType } from '../types';
@@ -119,7 +119,6 @@ export default function Seating() {
 }
 
 const BASELINE_KEY = (eventId: string) => `vivah_seating_baseline_${eventId}`;
-const PERTABLE_KEY = (eventId: string) => `vivah_seating_pertable_${eventId}`;
 
 function readBaseline(eventId: string): Room | null {
   try {
@@ -603,15 +602,6 @@ function EventSeating({ row }: { row: EventRow }) {
     }
   };
 
-  const savedPerTable = (() => {
-    try {
-      const v = sessionStorage.getItem(PERTABLE_KEY(id));
-      if (v) return v;
-    } catch { /* ignore */ }
-    const sized = tables.find((t) => ['round_table', 'rect_table', 'square_table'].includes(t.type));
-    return sized ? String(sized.seats.length) : '';
-  })();
-
   if (!tables.length && !editing || choosingStyle) {
     return (
       <>
@@ -628,16 +618,12 @@ function EventSeating({ row }: { row: EventRow }) {
         <StylePicker
           people={Math.max(status.toSeat, event.expectedAttendance)}
           venueCapacity={eventVenue?.seatingCapacity}
-          initialPerTable={savedPerTable}
           busy={busy === 'style'}
           onEmpty={choosingStyle ? undefined : () => setEditing(true)}
           onUse={async (style, people, perTable) => {
             if (tables.length && !(await ask({ title: 'Replace the whole room?', text: 'The tables and the seating plan for this event will be replaced. You can go back with “Earlier versions”.', yes: 'Replace room' }))) return;
             await run('style', async () => {
               await flush();
-              if (perTable) {
-                try { sessionStorage.setItem(PERTABLE_KEY(id), String(perTable)); } catch { /* ignore */ }
-              }
               adopt(await api.applyTemplate(id, style, people, perTable ?? 10), true);
               setResult(null);
               setChoosingStyle(false);
@@ -801,19 +787,68 @@ function EventSeating({ row }: { row: EventRow }) {
             <ChangeList changes={changes} total={status.changeCount ?? changes.length} first={3} />
           </Notice>
         )}
-        {!planning && (status.warnings ?? []).map((w) => <Notice key={w} tone="wait">{w}</Notice>)}
-        {!planning && problems.map((p) => (
-          <Notice key={p.code + p.message} tone={p.code === 'NO_GUESTS' || p.code === 'GUESTS_WITHOUT_SEAT' ? 'wait' : 'bad'}
-            action={p.code === 'NOT_ENOUGH_ACCESSIBLE'
-              ? <Button size="sm" onClick={() => { setPendingPlanAfterWheelchair(null); setWheelchairOpen(true); }}>Choose wheelchair locations</Button>
-              : p.canAutoFix
-                ? <Button size="sm" busy={busy === 'fix'} onClick={fixRoom}>Fix it for me</Button>
-                : p.code === 'GUESTS_WITHOUT_SEAT'
-                  ? <Button size="sm" onClick={firstPlan}>Give {left === 1 ? 'them' : 'everyone'} a seat</Button>
-                  : undefined}>
-            {p.message}{p.guests.length > 0 && p.guests.length <= 8 && <span className="block text-sm">{p.guests.join(', ')}</span>}
-          </Notice>
-        ))}
+        {!planning && (status.warnings ?? []).map((w) => {
+          const action = w.includes('speak to the venue')
+            ? <Link to={`${base}/events`} className="inline-flex min-h-9 items-center rounded-xl border border-[#CFC7B2] bg-white px-3 py-1.5 text-sm font-medium text-[#193B2D] hover:bg-[#F2ECE0]">Check Venues &amp; Events</Link>
+            : w.includes('mark it in the room')
+              ? <Button size="sm" variant="secondary" onClick={() => { setEditing(true); setIn3D(false); }}>Change the room</Button>
+              : (w.includes('Your seating rules') || w.includes('Custom rule'))
+                ? <Button size="sm" variant="secondary" onClick={() => setRulesFor('look')}>Check or change the rules</Button>
+                : w.includes('Custom guest constraint')
+                  ? <Link to={`${base}/guests`} className="inline-flex min-h-9 items-center rounded-xl border border-[#CFC7B2] bg-white px-3 py-1.5 text-sm font-medium text-[#193B2D] hover:bg-[#F2ECE0]">Review guests</Link>
+                  : undefined;
+          return <Notice key={w} tone="wait" action={action}>{w}</Notice>;
+        })}
+        {!planning && problems.map((p) => {
+          const action = p.code === 'NOT_ENOUGH_ACCESSIBLE'
+            ? <Button size="sm" onClick={() => { setPendingPlanAfterWheelchair(null); setWheelchairOpen(true); }}>Choose wheelchair locations</Button>
+            : p.canAutoFix
+              ? <Button size="sm" busy={busy === 'fix'} onClick={fixRoom}>Fix it for me</Button>
+              : p.code === 'GUESTS_WITHOUT_SEAT'
+                ? <Button size="sm" onClick={firstPlan}>Give {left === 1 ? 'them' : 'everyone'} a seat</Button>
+                : p.code === 'NO_GUESTS'
+                  ? (
+                    <div className="flex flex-wrap gap-2">
+                      {status.waitingForReply > 0 && (
+                        <Button
+                          size="sm"
+                          disabled={busy === 'unconfirmed'}
+                          busy={busy === 'unconfirmed'}
+                          onClick={() => {
+                            setKeepForAll(true);
+                            void run('unconfirmed', async () => {
+                              await api.updateEvent(id, { seatUnconfirmed: true });
+                              await reload();
+                              setStatus(await api.planStatus(id));
+                            }, 'Unconfirmed guests included. Ready to make the seating plan.');
+                          }}
+                        >
+                          Include unconfirmed guests
+                        </Button>
+                      )}
+                      <Link to={`${base}/guests`} className="inline-flex min-h-9 items-center rounded-xl border border-[#CFC7B2] bg-white px-3 py-1.5 text-sm font-medium text-[#193B2D] hover:bg-[#F2ECE0]">
+                        {status.waitingForReply > 0 ? 'Update RSVPs' : 'Add guests'}
+                      </Link>
+                      {status.waitingForReply === 0 && (
+                        <Link to={`${base}/invitation`} className="inline-flex min-h-9 items-center rounded-xl border border-[#CFC7B2] bg-white px-3 py-1.5 text-sm font-medium text-[#193B2D] hover:bg-[#F2ECE0]">
+                          Share invitation
+                        </Link>
+                      )}
+                    </div>
+                  )
+                  : p.code === 'CAPACITY_EXCEEDED'
+                    ? <Button size="sm" variant="secondary" onClick={() => { setEditing(true); setIn3D(false); }}>Change the room</Button>
+                    : p.code === 'INCOMPATIBLE_PAIR'
+                      ? <Link to={`${base}/guests`} className="inline-flex min-h-9 items-center rounded-xl border border-[#CFC7B2] bg-white px-3 py-1.5 text-sm font-medium text-[#193B2D] hover:bg-[#F2ECE0]">Review guests</Link>
+                      : ['TABLE_KEPT', 'KEPT_APART', 'CUSTOM_TABLE_KEPT', 'CUSTOM_APART', 'CUSTOM_AVOID_AREA'].includes(p.code)
+                        ? <Button size="sm" variant="secondary" onClick={() => setRulesFor('look')}>Check or change the rules</Button>
+                        : undefined;
+          return (
+            <Notice key={p.code + p.message} tone={p.code === 'NO_GUESTS' || p.code === 'GUESTS_WITHOUT_SEAT' ? 'wait' : 'bad'} action={action}>
+              {p.message}{p.guests.length > 0 && p.guests.length <= 8 && <span className="block text-sm">{p.guests.join(', ')}</span>}
+            </Notice>
+          );
+        })}
         {!planning && result && !done && (
           <Notice
             tone="bad"
@@ -877,7 +912,7 @@ function EventSeating({ row }: { row: EventRow }) {
             {!editing && <Button size="sm" variant="secondary" onClick={() => setIn3D(!in3D)}>{in3D ? <><MapIcon className="h-4 w-4" aria-hidden />See from above</> : <><Box className="h-4 w-4" aria-hidden />See in 3D</>}</Button>}
             {(wheelchairGuests.length > 0 || wheelchairSeatsCount > 0) && (
               <Button size="sm" variant="secondary" disabled={planning} onClick={() => { setPendingPlanAfterWheelchair(null); setWheelchairOpen(true); }}>
-                <Accessibility className="h-4 w-4" aria-hidden />
+                <WheelchairIcon className="h-4 w-4" />
                 Wheelchair seating ({wheelchairSeatsCount})
               </Button>
             )}
@@ -952,7 +987,7 @@ function EventSeating({ row }: { row: EventRow }) {
               />
             )}
             <People
-              eventId={id} weddingId={overview.wedding.weddingId} all={guestList} waiting={waiting} seatOf={seatOf} selected={guest}
+              eventId={id} weddingId={overview.wedding.weddingId} all={guestList} waiting={waiting} toSeat={status.toSeat} seatOf={seatOf} selected={guest}
               tableOf={(g) => seats.get(seatOf.get(g) ?? '')?.table.label} onPick={(g) => pick(g, true)}
             />
             <Requirements eventId={id} version={`${room.version}-${guestList.length}-${event.rulesCheckedAt ?? ''}-${planning}`} onChanged={() => { void again(); refresh(); }} />
@@ -1166,8 +1201,8 @@ function RuleCheck({ eventId, wrong, version, onPick }: { eventId: string; wrong
   );
 }
 
-function People({ eventId, weddingId, all, waiting, seatOf, selected, tableOf, onPick }: {
-  eventId: string; weddingId: string; all: Guest[]; waiting: Guest[]; seatOf: Map<string, string>; selected: string | null; tableOf: (guestId: string) => string | undefined; onPick: (id: string) => void;
+function People({ eventId, weddingId, all, waiting, toSeat, seatOf, selected, tableOf, onPick }: {
+  eventId: string; weddingId: string; all: Guest[]; waiting: Guest[]; toSeat: number; seatOf: Map<string, string>; selected: string | null; tableOf: (guestId: string) => string | undefined; onPick: (id: string) => void;
 }) {
   const [search, setSearch] = useState('');
   if (all.length === 0) {
@@ -1194,7 +1229,18 @@ function People({ eventId, weddingId, all, waiting, seatOf, selected, tableOf, o
   return (
     <Card>
       <Input type="search" label="Find a guest or a family" placeholder="Type a name" value={search} onChange={(e) => setSearch(e.target.value)} />
-      <h2 className="mt-4 text-xl font-semibold">{needle ? count(list.length, 'match', 'matches') : waiting.length ? `${count(waiting.length, 'guest')} without a seat` : 'Everyone has a seat'}</h2>
+      <h2 className="mt-4 text-xl font-semibold">{needle ? count(list.length, 'match', 'matches') : waiting.length ? `${count(waiting.length, 'guest')} without a seat` : toSeat === 0 ? 'No confirmed guests yet' : 'Everyone has a seat'}</h2>
+      {!needle && waiting.length === 0 && toSeat === 0 && (
+        <div className="mt-2 space-y-2">
+          <p className="text-sm text-[#5C6860]">Confirm guests on the Guests page or include unconfirmed guests to start seating.</p>
+          <Link
+            to={`/app/weddings/${weddingId}/guests`}
+            className="inline-flex min-h-9 items-center rounded-xl border border-[#CFC7B2] bg-white px-3 py-1.5 text-sm font-medium text-[#193B2D] hover:bg-[#F2ECE0]"
+          >
+            Go to Guests
+          </Link>
+        </div>
+      )}
       <ul className="mt-2 max-h-96 space-y-1 overflow-y-auto">
         {list.slice(0, 80).map((g) => (
           <li key={g.guestId}>
@@ -1211,45 +1257,73 @@ function People({ eventId, weddingId, all, waiting, seatOf, selected, tableOf, o
   );
 }
 
-function StylePicker({ people, venueCapacity, initialPerTable = '', busy, onUse, onEmpty }: {
+function StylePicker({ people, venueCapacity, busy, onUse, onEmpty }: {
   people: number;
   venueCapacity?: number;
-  initialPerTable?: string;
   busy: boolean;
   onUse: (style: TemplateType, people: number, perTable: number) => void;
   onEmpty?: () => void;
 }) {
-  const [style, setStyle] = useState<TemplateType>('round_table');
+  const [style, setStyle] = useState<TemplateType | null>(null);
   const [hovered, setHovered] = useState<StyleInfo | null>(null);
   const [modalStyle, setModalStyle] = useState<StyleInfo | null>(null);
-  const [guests, setGuests] = useState(String(Math.min(1200, Math.max(10, Math.ceil(people * 1.05)))));
-  const [perTable, setPerTable] = useState<string>(initialPerTable);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [guests, setGuests] = useState('');
+  const [perTable, setPerTable] = useState('');
+  const [customPerTable, setCustomPerTable] = useState('');
+  const [styleError, setStyleError] = useState<string | null>(null);
+  const [guestsError, setGuestsError] = useState<string | null>(null);
+  const [perTableError, setPerTableError] = useState<string | null>(null);
+  const firstStyleRef = useRef<HTMLInputElement>(null);
+  const guestsRef = useRef<HTMLInputElement>(null);
   const perTableRef = useRef<HTMLSelectElement>(null);
+  const customPerTableRef = useRef<HTMLInputElement>(null);
 
-  const selectedStyle = STYLES.find((s) => s.value === style)!;
+  const selectedStyle = style ? STYLES.find((s) => s.value === style) ?? null : null;
   const activePreview = hovered ?? selectedStyle;
-  const needsPerTable = selectedStyle.hasPerTable;
+  const needsPerTable = Boolean(selectedStyle?.hasPerTable);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const guestCount = Number(guests);
-    if (!Number.isFinite(guestCount) || guestCount < 1 || guestCount > 1200) {
-      setFormError('Please enter between 1 and 1,200 total chairs.');
-      return;
+    let hasError = false;
+    if (!style) {
+      setStyleError('Choose a seating arrangement first.');
+      firstStyleRef.current?.focus();
+      hasError = true;
+    } else {
+      setStyleError(null);
+    }
+    if (!guests.trim() || !Number.isFinite(guestCount) || guestCount < 1 || guestCount > 1200) {
+      setGuestsError('Enter between 1 and 1,200 total chairs.');
+      if (!hasError) guestsRef.current?.focus();
+      hasError = true;
+    } else {
+      setGuestsError(null);
     }
     if (needsPerTable) {
-      const countPerTable = Number(perTable);
-      if (!perTable || !Number.isFinite(countPerTable) || countPerTable < 1 || countPerTable > 30) {
-        setFormError('Please select the number of chairs per table.');
-        perTableRef.current?.focus();
-        return;
+      const isCustom = perTable === 'custom';
+      const rawPerTable = isCustom ? customPerTable.trim() : perTable;
+      const countPerTable = Number(rawPerTable);
+      if (!rawPerTable || !Number.isInteger(countPerTable) || countPerTable < 2 || countPerTable > 30) {
+        setPerTableError(
+          isCustom
+            ? 'Enter a whole number between 2 and 30 chairs per table.'
+            : 'Select how many chairs per table.',
+        );
+        if (!hasError) {
+          if (isCustom) customPerTableRef.current?.focus();
+          else perTableRef.current?.focus();
+        }
+        hasError = true;
+      } else {
+        setPerTableError(null);
       }
-      setFormError(null);
+      if (hasError || !style) return;
       onUse(style, guestCount, countPerTable);
       return;
     }
-    setFormError(null);
+    setPerTableError(null);
+    if (hasError || !style) return;
     onUse(style, guestCount, 10);
   };
 
@@ -1259,10 +1333,10 @@ function StylePicker({ people, venueCapacity, initialPerTable = '', busy, onUse,
         <fieldset>
           <legend className="mb-3 text-2xl font-semibold">Choose a seating arrangement</legend>
           <p className="mb-4 text-sm text-[#4D5A52]">
-            Hover over an arrangement card (or tap Preview) to inspect the complete layout and seating pattern.
+            Click a seating arrangement to select it, or hover (tap Preview) to inspect the complete layout and pattern.
           </p>
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
-            {STYLES.map((s) => {
+            {STYLES.map((s, idx) => {
               const isSelected = style === s.value;
               return (
                 <div
@@ -1270,18 +1344,21 @@ function StylePicker({ people, venueCapacity, initialPerTable = '', busy, onUse,
                   onMouseEnter={() => setHovered(s)}
                   onMouseLeave={() => setHovered(null)}
                   className={`flex flex-col overflow-hidden rounded-2xl border-2 bg-white transition ${
-                    isSelected ? 'border-[#193B2D] shadow-sm' : 'border-[#E4DEC9] hover:border-[#C6A66A]'
+                    isSelected ? 'border-[#193B2D] shadow-sm' : styleError ? 'border-[#DDA9A3] hover:border-[#C6A66A]' : 'border-[#E4DEC9] hover:border-[#C6A66A]'
                   }`}
                 >
                   <label className="flex-1 cursor-pointer">
                     <input
+                      ref={idx === 0 ? firstStyleRef : undefined}
                       type="radio"
                       name="style"
                       className="sr-only"
                       checked={isSelected}
                       onChange={() => {
                         setStyle(s.value);
-                        setFormError(null);
+                        setStyleError(null);
+                        setGuestsError(null);
+                        setPerTableError(null);
                       }}
                     />
                     <div className="aspect-4/3 w-full overflow-hidden bg-[#F2ECE0]">
@@ -1314,6 +1391,9 @@ function StylePicker({ people, venueCapacity, initialPerTable = '', busy, onUse,
               );
             })}
           </div>
+          {styleError && (
+            <p role="alert" className="mt-3 text-sm font-medium text-[#9A342B]">{styleError}</p>
+          )}
         </fieldset>
 
         {/* Live Desktop Hover / Focus Preview Panel */}
@@ -1321,66 +1401,75 @@ function StylePicker({ people, venueCapacity, initialPerTable = '', busy, onUse,
           aria-live="polite"
           className="lg:sticky lg:top-20 rounded-2xl border border-[#DFD9C9] bg-[#FBF8F1] p-4 shadow-xs"
         >
-          <p className="text-xs font-semibold tracking-wider text-[#9F7B38] uppercase">
-            {hovered ? 'Previewing arrangement' : 'Selected arrangement'}
-          </p>
-          <h3 className="mt-1 text-2xl font-semibold text-[#10291F]">{activePreview.name}</h3>
-          <div className="mt-3 flex aspect-4/3 w-full items-center justify-center overflow-hidden rounded-xl border border-[#E4DEC9] bg-white p-1.5">
-            <img
-              src={`/assets/seating/${activePreview.image}.webp`}
-              alt={activePreview.name}
-              className="max-h-full max-w-full object-contain"
-            />
-          </div>
-          <dl className="mt-4 space-y-2.5 text-sm text-[#36463D]">
-            <div>
-              <dt className="font-semibold text-[#10291F]">Description</dt>
-              <dd>{activePreview.description}</dd>
+          {activePreview ? (
+            <>
+              <p className="text-xs font-semibold tracking-wider text-[#9F7B38] uppercase">
+                {hovered ? 'Previewing arrangement' : 'Selected arrangement'}
+              </p>
+              <h3 className="mt-1 text-2xl font-semibold text-[#10291F]">{activePreview.name}</h3>
+              <div className="mt-3 flex aspect-4/3 w-full items-center justify-center overflow-hidden rounded-xl border border-[#E4DEC9] bg-white p-1.5">
+                <img
+                  src={`/assets/seating/${activePreview.image}.webp`}
+                  alt={activePreview.name}
+                  className="max-h-full max-w-full object-contain"
+                />
+              </div>
+              <dl className="mt-4 space-y-2.5 text-sm text-[#36463D]">
+                <div>
+                  <dt className="font-semibold text-[#10291F]">Description</dt>
+                  <dd>{activePreview.description}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-[#10291F]">Seating pattern</dt>
+                  <dd>{activePreview.pattern}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-[#10291F]">Suitable for</dt>
+                  <dd>{activePreview.suitableFor}</dd>
+                </div>
+                <div>
+                  <dt className="font-semibold text-[#10291F]">Advantages &amp; considerations</dt>
+                  <dd>{activePreview.tradeoffs}</dd>
+                </div>
+              </dl>
+            </>
+          ) : (
+            <div className="py-10 text-center">
+              <p className="text-xs font-semibold tracking-wider text-[#9F7B38] uppercase">Arrangement preview</p>
+              <h3 className="mt-2 text-xl font-semibold text-[#10291F]">No arrangement selected yet</h3>
+              <p className="mt-2 text-sm text-[#5C6860]">
+                Choose a layout card on the left to select it, or hover over any card to preview its seating pattern and suitable events.
+              </p>
             </div>
-            <div>
-              <dt className="font-semibold text-[#10291F]">Seating pattern</dt>
-              <dd>{activePreview.pattern}</dd>
-            </div>
-            <div>
-              <dt className="font-semibold text-[#10291F]">Suitable for</dt>
-              <dd>{activePreview.suitableFor}</dd>
-            </div>
-            <div>
-              <dt className="font-semibold text-[#10291F]">Advantages &amp; considerations</dt>
-              <dd>{activePreview.tradeoffs}</dd>
-            </div>
-          </dl>
+          )}
         </aside>
       </div>
 
-      {formError && (
-        <div className="mt-6 max-w-xl">
-          <Notice tone="bad">{formError}</Notice>
-        </div>
-      )}
-
       {venueCapacity && Number(guests) > venueCapacity && (
         <div className="mt-4 max-w-xl">
-          <Notice tone="wait">
+          <p className="rounded-r-xl border-l-4 border-[#C6A66A] bg-[#F5EFE2] px-3.5 py-2 text-sm text-[#2C3A32]">
             Requested {count(Number(guests), 'chair')}, while this venue holds {count(venueCapacity, 'person', 'people')}.
-          </Notice>
+          </p>
         </div>
       )}
 
       <div className="mt-6 grid max-w-xl gap-4 sm:grid-cols-2">
         <Input
+          ref={guestsRef}
           label="How many chairs do you need?"
+          placeholder="Enter total chairs"
           type="number"
           min={1}
           max={1200}
           required
           value={guests}
-          onChange={(e) => { setGuests(e.target.value); setFormError(null); }}
-          hint="We suggest a few spare chairs."
+          error={guestsError ?? undefined}
+          onChange={(e) => { setGuests(e.target.value); setGuestsError(null); }}
+          hint={people > 0 ? `Guests expected: ${people}. Add a few extra if needed.` : 'Enter how many total chairs to arrange.'}
         />
         {needsPerTable && (
           <div>
-            <label htmlFor="chairs-per-table" className="mb-1 block text-sm font-semibold text-[#36463D]">
+            <label htmlFor="chairs-per-table" className="mb-1.5 block text-sm font-semibold text-[#36463D]">
               Chairs per table
             </label>
             <select
@@ -1388,8 +1477,20 @@ function StylePicker({ people, venueCapacity, initialPerTable = '', busy, onUse,
               ref={perTableRef}
               required
               value={perTable}
-              onChange={(e) => { setPerTable(e.target.value); setFormError(null); }}
-              className="min-h-11 w-full rounded-xl border border-[#CFC7B2] bg-white px-3.5 text-base text-[#10291F] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9F7B38]"
+              aria-invalid={perTableError && perTable !== 'custom' ? true : undefined}
+              onChange={(e) => {
+                const v = e.target.value;
+                setPerTable(v);
+                setPerTableError(null);
+                if (v === 'custom') {
+                  requestAnimationFrame(() => customPerTableRef.current?.focus());
+                }
+              }}
+              className={`min-h-11 w-full rounded-xl border bg-white px-3.5 text-base text-[#10291F] focus:outline-none focus:ring-2 ${
+                perTableError && perTable !== 'custom'
+                  ? 'border-[#B83B2E] focus:border-[#B83B2E] focus:ring-[#F4D6D2]'
+                  : 'border-[#CFC7B2] focus:border-[#193B2D] focus:ring-[#CBD8C6]'
+              }`}
             >
               <option value="">Select number of chairs</option>
               {[4, 6, 8, 10, 12, 14].map((n) => (
@@ -1397,8 +1498,31 @@ function StylePicker({ people, venueCapacity, initialPerTable = '', busy, onUse,
                   {n} chairs per table
                 </option>
               ))}
+              <option value="custom">Enter custom number…</option>
             </select>
-            <p className="mt-1 text-sm text-[#5C6860]">Choose how many guests sit at each table.</p>
+            {perTable === 'custom' && (
+              <div className="mt-2.5">
+                <Input
+                  ref={customPerTableRef}
+                  label="Custom chairs per table"
+                  placeholder="Enter a number (2–30)"
+                  type="number"
+                  min={2}
+                  max={30}
+                  step={1}
+                  required
+                  value={customPerTable}
+                  error={perTableError ?? undefined}
+                  onChange={(e) => { setCustomPerTable(e.target.value); setPerTableError(null); }}
+                  hint="Enter any count from 2 to 30."
+                />
+              </div>
+            )}
+            {perTable !== 'custom' && (perTableError ? (
+              <p role="alert" className="mt-1 text-xs font-medium text-[#9A342B]">{perTableError}</p>
+            ) : (
+              <p className="mt-1 text-sm text-[#5C6860]">Choose a preset or select “Enter custom number…”.</p>
+            ))}
           </div>
         )}
       </div>
@@ -1429,7 +1553,9 @@ function StylePicker({ people, venueCapacity, initialPerTable = '', busy, onUse,
               <Button
                 onClick={() => {
                   setStyle(modalStyle.value);
-                  setFormError(null);
+                  setStyleError(null);
+                  setGuestsError(null);
+                  setPerTableError(null);
                   setModalStyle(null);
                 }}
               >

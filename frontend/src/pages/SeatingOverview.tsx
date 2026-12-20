@@ -179,7 +179,7 @@ export default function SeatingOverview() {
         ) : (
           <div className="space-y-4">
             <p className="text-base text-[#4D5A52]">
-              Every event already has a seating arrangement. To avoid duplicates, select an event below to view, edit, or replace its existing arrangement:
+              All events already have seating plans. Pick an event below to open or update it:
             </p>
             <ul className="space-y-2">
               {events.map(({ event: e }) => (
