@@ -20,7 +20,7 @@ export interface Session { token: string; user: User; weddingId?: string }
 export type GuestSource = 'ask' | 'list';
 export interface Wedding {
   weddingId: string; name: string; coupleOrFamilyNames: string | null; startDate: string; endDate: string; organizerName: string;
-  organizerEmail: string | null; description: string | null; inviteMessage: string | null; customGroupLabels: string[];
+  organizerEmail: string | null; description: string | null; inviteGreeting?: string | null; inviteMessage: string | null; customGroupLabels: string[];
   guestSource: GuestSource;
 }
 
@@ -91,7 +91,7 @@ export interface FamilyReply {
   attending: boolean; eventIds: string[]; contactPhone: string | null; attendees: Attendee[]; vehicle: PartyVehicle;
   preferences: { warmZone: boolean; familyTogether: boolean }; separationRequest: string | null;
 }
-export interface PublicWedding { coupleNames: string; startDate: string; endDate: string; message: string | null }
+export interface PublicWedding { coupleNames: string; startDate: string; endDate: string; greeting?: string | null; message: string | null }
 export interface PublicEvent { eventId: string; name: string; date: string; startTime: string; endTime: string; venue: { name: string; address: string | null } | null }
 export interface Receipt { reference: string; primaryGuest: string; attending: boolean; attendeeCount: number; editToken: string }
 

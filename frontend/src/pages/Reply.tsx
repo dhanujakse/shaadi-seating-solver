@@ -80,7 +80,7 @@ export default function Reply({ change = false }: { change?: boolean }) {
       <header className="relative isolate overflow-hidden px-5 pt-14 pb-10 text-center">
         <img src="/assets/hero-courtyard.webp" alt="" className="absolute inset-0 -z-20 h-full w-full object-cover object-[70%_40%]" />
         <div className="absolute inset-0 -z-10 bg-linear-to-b from-[#F8F5ED]/75 to-[#F8F5ED]" />
-        {page && <><p className="font-display text-2xl italic">Warm greetings!</p><h1 className="rise mt-2 text-5xl font-semibold">{page.wedding.coupleNames}</h1><p className="mt-3 text-lg">{niceDays(page.wedding.startDate, page.wedding.endDate)}</p></>}
+        {page && <><p className="font-display text-2xl italic">{page.wedding.greeting?.trim() || 'Warm greetings!'}</p><h1 className="rise mt-2 text-5xl font-semibold">{page.wedding.coupleNames}</h1><p className="mt-3 text-lg">{niceDays(page.wedding.startDate, page.wedding.endDate)}</p></>}
       </header>
 
       <main className="mx-auto max-w-xl space-y-5 px-4">

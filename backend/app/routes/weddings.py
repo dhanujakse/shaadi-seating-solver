@@ -292,7 +292,7 @@ def create_event(body: EventCreate, wedding: Wedding = Depends(my_wedding)) -> E
                 reason = " (same venue and time)" if same_venue else ""
                 raise stop(
                     409,
-                    f"An event with similar details already exists: {existing.name} on {existing.date} ({existing.startTime}–{existing.endTime}){where}{reason}.",
+                    f"{existing.name} is already on your schedule for {existing.date} ({existing.startTime}–{existing.endTime}){where}{reason}.",
                     "DUPLICATE_EVENT",
                 )
     now = ids.now_iso()

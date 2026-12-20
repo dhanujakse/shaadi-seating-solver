@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { MapPin, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../api';
 import { useWorkspace } from '../components/AppShell';
-import { Badge, Button, Card, Check, Choice, Empty, Input, Modal, Notice, PageTitle, Select, useTalk } from '../components/kit';
+import { Badge, Button, Card, Check, Choice, Empty, Input, Modal, PageTitle, Select, useTalk } from '../components/kit';
 import { count, niceDate, niceTime, useAction } from '../lib';
 import type { EventItem, ParkingCapacity, Venue } from '../types';
 
@@ -13,6 +13,9 @@ type EventForm = Pick<EventItem, 'name' | 'eventType' | 'date' | 'startTime' | '
 type VenueForm = Pick<Venue, 'name' | 'address' | 'classification' | 'seatingCapacity' | 'parkingCapacity'> & { venueId?: string };
 const NO_PARKING: ParkingCapacity = { car: 0, twoWheeler: 0, bus: 0, van: 0, accessible: 0, vip: 0, valet: 0, overflow: 0 };
 
+type EventFieldKey = 'name' | 'date' | 'startTime' | 'endTime' | 'venueId' | 'expectedAttendance' | 'server';
+type EventFieldErrors = Partial<Record<EventFieldKey, string>>;
+
 export default function Events() {
   const { overview, reload } = useWorkspace();
   const { wedding, events, venues } = overview;
@@ -20,9 +23,12 @@ export default function Events() {
   const { ask } = useTalk();
   const [event, setEvent] = useState<EventForm | null>(null);
   const [venue, setVenue] = useState<VenueForm | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<EventFieldErrors>({});
   const [duplicateMatch, setDuplicateMatch] = useState<EventItem | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const dateInputRef = useRef<HTMLInputElement>(null);
+  const startInputRef = useRef<HTMLInputElement>(null);
+  const endInputRef = useRef<HTMLInputElement>(null);
 
   const focusNameInput = () => {
     requestAnimationFrame(() => nameInputRef.current?.focus());
@@ -39,7 +45,7 @@ export default function Events() {
   }, [isModalOpen, activeEventType]);
 
   const newEvent = () => {
-    setFormError(null);
+    setFieldErrors({});
     setDuplicateMatch(null);
     setEvent({
       name: '',
@@ -48,19 +54,19 @@ export default function Events() {
       startTime: '',
       endTime: '',
       venueId: null,
-      expectedAttendance: 100,
+      expectedAttendance: 0,
       rsvpEnabled: true,
     });
   };
 
   const editEvent = (e: EventItem) => {
-    setFormError(null);
+    setFieldErrors({});
     setDuplicateMatch(null);
     const matchedKind = KINDS.find((k) => k.toLowerCase() === e.eventType.toLowerCase());
     setEvent({ ...e, eventType: matchedKind ?? e.eventType });
   };
 
-  const newVenue = () => setVenue({ name: '', address: '', classification: 'indoor', seatingCapacity: 400, parkingCapacity: { ...NO_PARKING, car: 40, twoWheeler: 30, accessible: 2 } });
+  const newVenue = () => setVenue({ name: '', address: '', classification: 'indoor', seatingCapacity: 0, parkingCapacity: { ...NO_PARKING } });
 
   const [params, setParams] = useSearchParams();
   const opening = params.get('add'); // the chatbot links straight to these two
@@ -71,7 +77,8 @@ export default function Events() {
   }, [opening]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleEventTypeSelect = (nextType: string) => {
-    setFormError(null);
+    setFieldErrors((prev) => ({ ...prev, name: undefined, server: undefined }));
+    setDuplicateMatch(null);
     if (nextType === 'Other') {
       setEvent((prev) => (prev ? { ...prev, eventType: 'Other', name: '' } : prev));
       focusNameInput();
@@ -83,28 +90,24 @@ export default function Events() {
   const saveEvent = async (allowDuplicate = false) => {
     if (!event) return;
     const trimmedName = event.name.trim();
-    if (trimmedName.length < 2) {
-      setFormError('Please enter an event name (at least 2 characters).');
-      focusNameInput();
+    const errs: EventFieldErrors = {};
+    if (trimmedName.length < 2) errs.name = 'Enter an event name (at least 2 characters).';
+    if (!event.date) errs.date = 'Choose a date.';
+    if (!event.startTime) errs.startTime = 'Select a start time.';
+    if (!event.endTime) errs.endTime = 'Select an end time.';
+    else if (event.startTime && event.endTime <= event.startTime) errs.endTime = 'End time must be after start time.';
+    if (!event.venueId) errs.venueId = venues.length === 0 ? 'Add a venue above first.' : 'Select a venue.';
+    if (!event.expectedAttendance || event.expectedAttendance < 1) errs.expectedAttendance = 'Enter expected guest count.';
+
+    if (Object.keys(errs).length > 0) {
+      setFieldErrors(errs);
+      if (errs.name) focusNameInput();
+      else if (errs.date) dateInputRef.current?.focus();
+      else if (errs.startTime) startInputRef.current?.focus();
+      else if (errs.endTime) endInputRef.current?.focus();
       return;
     }
-    if (!event.date) {
-      setFormError('Please select an event date.');
-      return;
-    }
-    if (!event.startTime || !event.endTime) {
-      setFormError('Please select both start time and end time.');
-      return;
-    }
-    if (event.endTime <= event.startTime) {
-      setFormError('End time must be later than start time.');
-      return;
-    }
-    if (!event.venueId) {
-      setFormError(venues.length === 0 ? 'Create a venue first before saving an event.' : 'Please select a venue.');
-      return;
-    }
-    setFormError(null);
+    setFieldErrors({});
     const { eventId, ...rest } = event;
     const data = {
       ...rest,
@@ -133,7 +136,7 @@ export default function Events() {
         const wanted = normEventName(trimmedName);
         const match = events.find(({ event: ex }) => normEventName(ex.name) === wanted && ex.date === data.date)?.event ?? null;
         if (match) setDuplicateMatch(match);
-        else setFormError(err.message);
+        else setFieldErrors({ server: err.message });
         return;
       }
       if (err) {
@@ -168,13 +171,19 @@ export default function Events() {
       await run(`del-${v.venueId}`, async () => { await api.deleteVenue(v.venueId); await reload(); }, `${v.name} was deleted.`);
   };
   const set = (changes: Partial<EventForm>) => {
-    setFormError(null);
+    setFieldErrors((prev) => {
+      const next = { ...prev, server: undefined };
+      for (const k of Object.keys(changes)) {
+        if (k in next) delete next[k as EventFieldKey];
+      }
+      return next;
+    });
     setDuplicateMatch(null);
     setEvent((e) => e && { ...e, ...changes });
   };
   const setV = (changes: Partial<VenueForm>) => setVenue((v) => v && { ...v, ...changes });
   const park = (key: keyof ParkingCapacity, label: string) => (
-    <Input label={label} type="number" min={0} max={20000} required value={venue!.parkingCapacity[key]} onChange={(e) => setV({ parkingCapacity: { ...venue!.parkingCapacity, [key]: e.target.valueAsNumber || 0 } })} />
+    <Input label={label} type="number" min={0} max={20000} placeholder="0" value={venue!.parkingCapacity[key] || ''} onChange={(e) => setV({ parkingCapacity: { ...venue!.parkingCapacity, [key]: e.target.valueAsNumber || 0 } })} />
   );
 
   return (
@@ -253,41 +262,44 @@ export default function Events() {
         )}
       </section>
 
-      <Modal open={event !== null} onClose={() => { setEvent(null); setFormError(null); setDuplicateMatch(null); }} title={event?.eventId ? 'Change event' : 'Add an event'}>
+      <Modal open={event !== null} onClose={() => { setEvent(null); setFieldErrors({}); setDuplicateMatch(null); }} title={event?.eventId ? 'Change event' : 'Add an event'}>
         {event && (
           <form className="space-y-4" noValidate onSubmit={(e) => { e.preventDefault(); void saveEvent(); }}>
-            {formError && <Notice tone="bad">{formError}</Notice>}
-            {duplicateMatch && (
-              <Notice tone="wait" title="An event with similar details already exists">
-                <p className="text-sm">
-                  <strong>{duplicateMatch.name}</strong> on {niceDate(duplicateMatch.date)} ({niceTime(duplicateMatch.startTime)} to {niceTime(duplicateMatch.endTime)}
-                  {venues.find((v) => v.venueId === duplicateMatch.venueId)?.name ? `, ${venues.find((v) => v.venueId === duplicateMatch.venueId)?.name}` : ''}).
-                  Would you like to review the existing event before creating another one?
-                </p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Button size="sm" variant="secondary" onClick={() => editEvent(duplicateMatch)}>
-                    Review existing event
-                  </Button>
-                  <Button size="sm" busy={busy === 'save'} onClick={() => void saveEvent(true)}>
-                    Create anyway
-                  </Button>
-                </div>
-              </Notice>
-            )}
             <Choice label="Event type" value={event.eventType || null} options={KINDS.map((k) => ({ value: k, label: k }))} onChange={handleEventTypeSelect} />
-            <Input ref={nameInputRef} label="Event name" placeholder="Type event name" required minLength={2} maxLength={100} value={event.name} onChange={(e) => set({ name: e.target.value })} />
-            <Input label="Date" type="date" required value={event.date} onChange={(e) => set({ date: e.target.value })} />
+            <Input ref={nameInputRef} label="Event name" placeholder="Type event name" required minLength={2} maxLength={100} value={event.name} error={fieldErrors.name} onChange={(e) => set({ name: e.target.value })} />
+            <Input ref={dateInputRef} label="Date" type="date" required value={event.date} error={fieldErrors.date} onChange={(e) => set({ date: e.target.value })} />
             <div className="grid grid-cols-2 gap-4">
-              <Input label="Starts" type="time" placeholder="Select start time" required value={event.startTime} onChange={(e) => set({ startTime: e.target.value })} hint={!event.startTime ? 'Select start time' : undefined} />
-              <Input label="Ends" type="time" placeholder="Select end time" required value={event.endTime} onChange={(e) => set({ endTime: e.target.value })} hint={!event.endTime ? 'Select end time' : undefined} />
+              <Input ref={startInputRef} label="Starts" type="time" placeholder="Select start time" required value={event.startTime} error={fieldErrors.startTime} onChange={(e) => set({ startTime: e.target.value })} hint={!event.startTime ? 'Select start time' : undefined} />
+              <Input ref={endInputRef} label="Ends" type="time" placeholder="Select end time" required value={event.endTime} error={fieldErrors.endTime} onChange={(e) => set({ endTime: e.target.value })} hint={!event.endTime ? 'Select end time' : undefined} />
             </div>
-            <Select label="Venue" required value={event.venueId ?? ''} onChange={(e) => set({ venueId: e.target.value || null })} hint={venues.length === 0 ? 'Create a venue first' : undefined}>
+            <Select label="Venue" required value={event.venueId ?? ''} error={fieldErrors.venueId} onChange={(e) => set({ venueId: e.target.value || null })} hint={venues.length === 0 ? 'Create a venue first' : undefined}>
               <option value="">Select Venue</option>
               {venues.map((v) => <option key={v.venueId} value={v.venueId}>{v.name}</option>)}
             </Select>
-            <Input label="About how many guests?" type="number" min={1} max={5000} required value={event.expectedAttendance || ''} onChange={(e) => set({ expectedAttendance: e.target.valueAsNumber || 0 })} />
+            <Input label="About how many guests?" placeholder="Enter guest count" type="number" min={1} max={5000} required value={event.expectedAttendance || ''} error={fieldErrors.expectedAttendance} onChange={(e) => set({ expectedAttendance: e.target.valueAsNumber || 0 })} />
             <Check label="Show on the invitation" hint="Guests can say whether they are coming to this event." checked={event.rsvpEnabled} onChange={(e) => set({ rsvpEnabled: e.target.checked })} />
-            <Button type="submit" size="lg" className="w-full" busy={busy === 'save'}>Save event</Button>
+            {fieldErrors.server && <p role="alert" className="text-sm font-medium text-[#9A342B]">{fieldErrors.server}</p>}
+            {duplicateMatch ? (
+              <div className="space-y-3 border-t border-[#E4DEC9] pt-3">
+                <div className="rounded-r-xl border-l-4 border-[#C6A66A] bg-[#F5EFE2] px-3.5 py-2.5 text-sm text-[#2C3A32]">
+                  <p className="font-semibold text-[#10291F]">
+                    {duplicateMatch.name} · {niceDate(duplicateMatch.date)} ({niceTime(duplicateMatch.startTime)}–{niceTime(duplicateMatch.endTime)}
+                    {venues.find((v) => v.venueId === duplicateMatch.venueId)?.name ? ` at ${venues.find((v) => v.venueId === duplicateMatch.venueId)?.name}` : ''})
+                  </p>
+                  <p className="mt-0.5 text-xs text-[#5C6860]">Already on your schedule. Open it to edit, or keep both events.</p>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Button variant="secondary" onClick={() => editEvent(duplicateMatch)}>
+                    Edit existing
+                  </Button>
+                  <Button busy={busy === 'save'} onClick={() => void saveEvent(true)}>
+                    Save separately
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button type="submit" size="lg" className="w-full" busy={busy === 'save'}>Save event</Button>
+            )}
           </form>
         )}
       </Modal>
@@ -298,7 +310,7 @@ export default function Events() {
             <Input label="Name" placeholder="Grand Wedding Hall" required minLength={2} maxLength={120} value={venue.name} onChange={(e) => setV({ name: e.target.value })} />
             <Input label="Address" placeholder="Street, city" maxLength={300} value={venue.address ?? ''} onChange={(e) => setV({ address: e.target.value })} hint="Guests will see this on the invitation." />
             <Choice label="Where is it?" value={venue.classification} options={[{ value: 'indoor', label: 'Indoors' }, { value: 'outdoor', label: 'Open air' }, { value: 'hybrid', label: 'Both' }]} onChange={(classification) => setV({ classification })} />
-            <Input label="How many people does it hold?" type="number" min={1} max={10000} required value={venue.seatingCapacity || ''} onChange={(e) => setV({ seatingCapacity: e.target.valueAsNumber || 0 })} />
+            <Input label="How many people does it hold?" placeholder="Enter seating capacity" type="number" min={1} max={10000} required value={venue.seatingCapacity || ''} onChange={(e) => setV({ seatingCapacity: e.target.valueAsNumber || 0 })} />
             <fieldset className="grid grid-cols-2 gap-4">
               <legend className="mb-2 text-lg font-semibold">Parking spaces</legend>
               {park('car', 'Cars')}

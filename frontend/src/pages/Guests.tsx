@@ -119,7 +119,7 @@ export default function Guests() {
     if (!old) {
       const res = await api.createGuest(wedding.weddingId, { ...body, answers: form.answers }).then((g) => ({ g, err: null as unknown }), (err: unknown) => ({ g: null, err }));
       if (res.err instanceof ApiError && res.err.code === 'DUPLICATE') {
-        if (!(await ask({ title: 'Is this somebody else?', text: `${res.err.message} Add another person with the same name?`, yes: 'Yes, add them' }))) return;
+        if (!(await ask({ title: 'Same name already on the list', text: `${res.err.message} Save as a separate person?`, yes: 'Save separately' }))) return;
         allowDuplicate = true;
       } else if (res.err) {
         return void run('save', () => Promise.reject(res.err));

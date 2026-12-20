@@ -371,7 +371,13 @@ def _public_events(wedding: Wedding) -> List[Dict[str, Any]]:
 
 
 def _public_wedding(wedding: Wedding) -> Dict[str, Any]:
-    return {"coupleNames": wedding.coupleOrFamilyNames or wedding.name, "startDate": wedding.startDate, "endDate": wedding.endDate, "message": wedding.inviteMessage}
+    return {
+        "coupleNames": wedding.coupleOrFamilyNames or wedding.name,
+        "startDate": wedding.startDate,
+        "endDate": wedding.endDate,
+        "greeting": wedding.inviteGreeting,
+        "message": wedding.inviteMessage,
+    }
 
 
 @router.get("/invite/{token}")

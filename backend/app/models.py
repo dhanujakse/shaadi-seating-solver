@@ -42,6 +42,7 @@ class WeddingCreate(BaseModel):
     organizerName: str = Field(..., min_length=2, max_length=100)
     organizerEmail: Optional[Annotated[str, Field(max_length=200)]] = None
     description: Optional[Text] = None
+    inviteGreeting: Optional[Annotated[str, Field(max_length=120)]] = None
     inviteMessage: Optional[Annotated[str, Field(max_length=1000)]] = None
     customGroupLabels: List[Short] = Field(
         default_factory=lambda: ["Bride's side", "Groom's side", "Friends", "Colleagues", "VIP"], max_length=30
@@ -63,6 +64,7 @@ class WeddingUpdate(BaseModel):
     organizerName: Optional[str] = None
     organizerEmail: Optional[str] = None
     description: Optional[str] = None
+    inviteGreeting: Optional[str] = None
     inviteMessage: Optional[str] = None
     customGroupLabels: Optional[List[str]] = None
     guestSource: Optional[GuestSource] = None
@@ -534,7 +536,7 @@ class LayoutUpdate(BaseModel):
 class ApplyTemplateRequest(BaseModel):
     template: TemplateType
     guestCountHint: Optional[int] = Field(default=None, ge=1, le=1200)
-    seatsPerTable: int = Field(default=10, ge=4, le=14)
+    seatsPerTable: int = Field(default=10, ge=2, le=30)
 
 
 class LayoutVersion(BaseModel):

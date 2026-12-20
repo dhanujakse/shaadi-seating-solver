@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Accessibility, Check, MapPin } from 'lucide-react';
+import { Check, MapPin } from 'lucide-react';
 import type { Guest, Room, RoomObject } from '../types';
-import { Button, Modal, Notice } from './kit';
+import { Button, Modal, Notice, WheelchairIcon } from './kit';
 
 function distanceTo(a: RoomObject, b: RoomObject): number {
   return Math.hypot(a.x + a.width / 2 - (b.x + b.width / 2), a.y + a.height / 2 - (b.y + b.height / 2));
@@ -129,7 +129,7 @@ export default function WheelchairPlacementModal({
                         )}
                         {wcDist < 420 && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-[#E4E9FB] px-2.5 py-0.5 text-xs font-medium text-[#2F4F8F]">
-                            <Accessibility className="h-3 w-3" aria-hidden />
+                            <WheelchairIcon className="h-3.5 w-3.5" />
                             Near accessible restroom
                           </span>
                         )}

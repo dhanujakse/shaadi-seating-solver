@@ -432,3 +432,38 @@ def test_custom_constraints_persistent_reminders_preview_and_safe_failure():
     assert keep_res.status_code == 200, keep_res.text
     assert keep_res.json()["reminderState"] == "none"
 
+
+def test_custom_and_multilingual_invitation_greeting_and_message():
+    headers, wid = _signup_and_wedding()
+    eid = _setup_event_with_room(headers, wid)
+    inv_res = client.get(f"/api/weddings/{wid}/invitation", headers=headers)
+    assert inv_res.status_code == 200
+    token = inv_res.json()["token"]
+
+    # Default invitation has no custom greeting override (null -> frontend falls back to "Warm greetings!")
+    pub_default = client.get(f"/api/invite/{token}")
+    assert pub_default.status_code == 200, pub_default.text
+    assert pub_default.json()["wedding"]["greeting"] is None
+
+    # Save a multilingual / custom greeting and welcome message
+    upd = client.patch(f"/api/weddings/{wid}", json={
+        "inviteGreeting": "नमस्ते!",
+        "inviteMessage": "With the blessings of our elders, please join us for our wedding!",
+    }, headers=headers)
+    assert upd.status_code == 200, upd.text
+    assert upd.json()["inviteGreeting"] == "नमस्ते!"
+
+    # Public QR invitation reflects the chosen greeting and message
+    pub_custom = client.get(f"/api/invite/{token}")
+    assert pub_custom.status_code == 200
+    assert pub_custom.json()["wedding"]["greeting"] == "नमस्ते!"
+    assert "blessings of our elders" in pub_custom.json()["wedding"]["message"]
+
+    # Personal guest link also receives the updated greeting
+    client.post(f"/api/weddings/{wid}/guests", json={"name": "Kavya Menon", "answers": {eid: "not_responded"}}, headers=headers)
+    att = client.get(f"/api/events/{eid}/attendance", headers=headers).json()
+    personal_token = att[0]["rsvpToken"]
+    pers = client.get(f"/api/rsvp/{personal_token}")
+    assert pers.status_code == 200
+    assert pers.json()["wedding"]["greeting"] == "नमस्ते!"
+
