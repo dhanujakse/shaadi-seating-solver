@@ -1,23 +1,50 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Copy } from 'lucide-react';
-import { api } from '../api';
+import { Bell, Copy, Shield, UserCheck } from 'lucide-react';
+import { api, getSession } from '../api';
 import { useWorkspace } from '../components/AppShell';
-import { Button, Card, Choice, Input, Notice, PageTitle, useTalk } from '../components/kit';
-import { SOURCES, SOURCE_HINT, copyText, shareOrigin, useAction, useLoad } from '../lib';
+import { Button, Card, Check, Input, Notice, PageTitle, useTalk } from '../components/kit';
+import { copyText, shareOrigin, useAction, useLoad } from '../lib';
+
+const PREFS_KEY = 'vivah_app_preferences';
+
+type AppPrefs = {
+  confirmDeletions: boolean;
+  emailAlerts: boolean;
+  reducedAnimations: boolean;
+};
+
+function loadPrefs(): AppPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    return raw ? { confirmDeletions: true, emailAlerts: true, reducedAnimations: false, ...JSON.parse(raw) } : { confirmDeletions: true, emailAlerts: true, reducedAnimations: false };
+  } catch {
+    return { confirmDeletions: true, emailAlerts: true, reducedAnimations: false };
+  }
+}
 
 export default function Settings() {
-  const { overview, reload } = useWorkspace();
+  const { overview } = useWorkspace();
   const { wedding } = overview;
   const navigate = useNavigate();
-  const { ask } = useTalk();
+  const session = getSession();
+  const { ask, say } = useTalk();
   const { busy, run } = useAction();
-  const [form, setForm] = useState({ name: wedding.name, coupleOrFamilyNames: wedding.coupleOrFamilyNames ?? '', startDate: wedding.startDate, endDate: wedding.endDate, guestSource: wedding.guestSource });
-  const [groups, setGroups] = useState(wedding.customGroupLabels.join(', '));
+  const [prefs, setPrefs] = useState<AppPrefs>(loadPrefs);
   const { data: couple, reload: reloadCouple } = useLoad(() => api.coupleLogin(wedding.weddingId), [wedding.weddingId]);
   const [typed, setTyped] = useState<string | null>(null);
   const [made, setMade] = useState<{ username: string; passcode: string } | null>(null);
   const username = typed ?? couple?.username ?? '';
+
+  const savePrefs = (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+      say('Application preferences saved.');
+    } catch {
+      say('Unable to store preferences in this browser.', 'bad');
+    }
+  };
 
   const makeLogin = async () => {
     if (couple?.username && !(await ask({ title: 'Make a new passcode?', text: 'The old passcode stops working and the couple will need to sign in again.', yes: 'Make a new one' }))) return;
@@ -30,30 +57,62 @@ export default function Settings() {
 
   return (
     <div className="max-w-2xl">
-      <PageTitle title="Settings"><Link to="/app" className="inline-flex min-h-11 items-center rounded-xl px-4 font-medium hover:bg-[#E9F0E6] sm:hidden">All weddings</Link></PageTitle>
+      <PageTitle title="Settings" hint="Account preferences, notifications, privacy and access controls.">
+        <Link to="/app" className="inline-flex min-h-11 items-center rounded-xl px-4 font-medium hover:bg-[#E9F0E6] sm:hidden">All weddings</Link>
+      </PageTitle>
       <div className="space-y-6">
         <Card>
-          <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void run('save', async () => { await api.updateWedding(wedding.weddingId, { ...form, coupleOrFamilyNames: form.coupleOrFamilyNames.trim() || null, customGroupLabels: groups.split(',').map((g) => g.trim()).filter(Boolean) }); await reload(); }, 'Saved.'); }}>
-            <h2 className="text-2xl font-semibold">Wedding details</h2>
-            <Input label="Wedding name" required minLength={2} maxLength={120} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-            <Input label="Names of the couple" maxLength={120} value={form.coupleOrFamilyNames} onChange={(e) => setForm({ ...form, coupleOrFamilyNames: e.target.value })} hint="Shown on the invitation." />
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Input label="First day" type="date" required value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} />
-              <Input label="Last day" type="date" required min={form.startDate} value={form.endDate} onChange={(e) => setForm({ ...form, endDate: e.target.value })} />
+          <div className="flex items-center gap-2">
+            <UserCheck className="h-5 w-5 text-[#193B2D]" aria-hidden />
+            <h2 className="text-2xl font-semibold">Account</h2>
+          </div>
+          <dl className="mt-4 grid gap-3 text-base sm:grid-cols-2">
+            <div>
+              <dt className="text-sm text-[#5C6860]">Signed in as</dt>
+              <dd className="font-semibold text-[#10291F]">{session?.user.name ?? 'Organizer'}</dd>
             </div>
             <div>
-              <Choice label="How do you know who is coming?" value={form.guestSource} options={SOURCES} onChange={(guestSource) => setForm({ ...form, guestSource })} />
-              <p className="mt-2 text-sm text-[#5C6860]">{SOURCE_HINT[form.guestSource]}{form.guestSource === 'list' && wedding.guestSource === 'ask' && ' Replies you already have are kept.'}</p>
+              <dt className="text-sm text-[#5C6860]">Account role</dt>
+              <dd className="font-semibold capitalize text-[#10291F]">{session?.user.role ?? 'organizer'}</dd>
             </div>
-            <Input label="Guest groups" value={groups} onChange={(e) => setGroups(e.target.value)} hint="Separate them with commas." />
-            <Button type="submit" busy={busy === 'save'}>Save</Button>
+          </dl>
+        </Card>
+
+        <Card>
+          <form className="space-y-4" onSubmit={savePrefs}>
+            <div className="flex items-center gap-2">
+              <Bell className="h-5 w-5 text-[#193B2D]" aria-hidden />
+              <h2 className="text-2xl font-semibold">Application preferences</h2>
+            </div>
+            <Check
+              label="Always confirm before deleting elements or guests"
+              hint="Shows a safety prompt whenever an item or assigned seat would be removed."
+              checked={prefs.confirmDeletions}
+              onChange={(e) => setPrefs({ ...prefs, confirmDeletions: e.target.checked })}
+            />
+            <Check
+              label="Highlight new RSVP & seating change alerts"
+              hint="Shows inline alerts when guest replies affect an existing seating arrangement."
+              checked={prefs.emailAlerts}
+              onChange={(e) => setPrefs({ ...prefs, emailAlerts: e.target.checked })}
+            />
+            <Check
+              label="Prefer calm, reduced motion in workspace previews"
+              hint="Respects your browser and system reduced-motion setting."
+              checked={prefs.reducedAnimations}
+              onChange={(e) => setPrefs({ ...prefs, reducedAnimations: e.target.checked })}
+            />
+            <Button type="submit">Save preferences</Button>
           </form>
         </Card>
 
         <Card>
           <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void makeLogin(); }}>
-            <h2 className="text-2xl font-semibold">Login for the couple</h2>
-            <p className="text-base text-[#4D5A52]">They can share the invitation, see who is coming, and see the seating plan after you publish it. They cannot change anything.</p>
+            <div className="flex items-center gap-2">
+              <Shield className="h-5 w-5 text-[#193B2D]" aria-hidden />
+              <h2 className="text-2xl font-semibold">Privacy &amp; couple access</h2>
+            </div>
+            <p className="text-base text-[#4D5A52]">Your guest list and rules stay private to your organizer account. You can also generate a read-only passcode for the couple.</p>
             {made && (
               <Notice tone="good" title="Give this to the couple now. The passcode is shown only once." action={<Button size="sm" variant="secondary" onClick={() => run('copy', () => copyText(`Sign in at ${shareOrigin()}/login\nUsername: ${made.username}\nPasscode: ${made.passcode}`), 'Copied.')}><Copy className="h-4 w-4" aria-hidden />Copy</Button>}>
                 Username: <strong>{made.username}</strong><br />Passcode: <strong className="font-mono">{made.passcode}</strong>
@@ -65,9 +124,9 @@ export default function Settings() {
         </Card>
 
         <Card>
-          <h2 className="text-2xl font-semibold">Delete this wedding</h2>
-          <p className="mt-1 mb-4 text-base text-[#4D5A52]">Everything about it is removed, including your guests' details.</p>
-          <Button variant="danger" busy={busy === 'delete'} onClick={remove}>Delete wedding</Button>
+          <h2 className="text-2xl font-semibold">Workspace data</h2>
+          <p className="mt-1 mb-4 text-base text-[#4D5A52]">Permanently remove this celebration workspace and all associated guest, event, and seating data.</p>
+          <Button variant="danger" busy={busy === 'delete'} onClick={remove}>Delete workspace</Button>
         </Card>
       </div>
     </div>

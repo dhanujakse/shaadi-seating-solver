@@ -14,7 +14,7 @@ from ..access import current_user, event_or_404, found, my_wedding, our_wedding,
 from ..db import Conflict
 from ..models import (
     ApplyTemplateRequest, Event, EventRules, Guest, Layout, LayoutObject, LayoutUpdate, OptimizationRequest, OptimizationResult, ParkingAnalysis, ParkingConfig,
-    ParkingConfigUpdate, PlanStatus, RuleResult, User, ValidateMoveRequest, ValidateMoveResponse,
+    ParkingConfigUpdate, PlanStatus, ReminderActionRequest, RuleResult, User, ValidateMoveRequest, ValidateMoveResponse,
     Wedding, WhyHere,
 )
 from ..parking import analyze_parking
@@ -74,7 +74,7 @@ def save_room(event_id: str, body: LayoutUpdate, wedding: Wedding = Depends(my_w
 def use_template(event_id: str, body: ApplyTemplateRequest, _: Wedding = Depends(my_wedding)) -> Layout:
     event = event_or_404(event_id)
     room_of(event)
-    objects, w, h = build_room(body.template, body.guestCountHint or event.expectedAttendance or 50, body.seatsPerTable, _venue_kind(event))
+    objects, w, h = build_room(body.template, body.guestCountHint or event.expectedAttendance or 50, body.seatsPerTable, _venue_kind(event), auto_accessible=False)
     return repo.update_layout(
         event_id,
         lambda cur: cur.model_copy(update={"objects": objects, "assignments": {}, "canvasWidth": w, "canvasHeight": h, "templateUsed": body.template}),
@@ -84,7 +84,7 @@ def use_template(event_id: str, body: ApplyTemplateRequest, _: Wedding = Depends
 
 @router.post("/events/{event_id}/layout/auto-fix")
 def fix_room(event_id: str, wedding: Wedding = Depends(my_wedding)) -> Layout:
-    """Adds the missing tables and wheelchair-friendly chairs."""
+    """Adds missing tables/chairs only. Wheelchair locations are never placed automatically without organiser choice."""
     event = event_or_404(event_id)
     room = room_of(event)
     people = rules.guests_to_seat(repo.list_guests(wedding.weddingId), event)
@@ -98,9 +98,8 @@ def fix_room(event_id: str, wedding: Wedding = Depends(my_wedding)) -> Layout:
         need = max(need, sum(rules.capacity_of(t) for t in rules.tables_of(room)) + kept.short)
     if need > 1500:
         raise stop(422, "A room can have at most 1,500 chairs.", "INVALID")
-    accessible = sum(g.requiresAccessibleSeat for g in people) + kept.accessible_held
     kind = _venue_kind(event)
-    return repo.update_layout(event_id, lambda cur: add_what_is_missing(cur, need, accessible, venue=kind), note="Added the missing chairs")
+    return repo.update_layout(event_id, lambda cur: add_what_is_missing(cur, need, 0, venue=kind), note="Added the missing chairs")
 
 
 @router.get("/events/{event_id}/layout/versions")
@@ -163,8 +162,24 @@ def save_rules(event_id: str, body: EventRules, _: Wedding = Depends(my_wedding)
         raise stop(422, "That table is no longer in the room. Please choose another.", "INVALID")
     if len({r.ruleId for r in body.rules}) != len(body.rules):
         raise stop(422, "Two rules have the same ID.", "INVALID")
-    changed = {"rulesAt": now} if body.rules != event.rules else {}
+    if len({r.ruleId for r in body.customRules}) != len(body.customRules):
+        raise stop(422, "Two custom rules have the same ID.", "INVALID")
+    rules_changed = (
+        body.rules != event.rules
+        or body.customRules != event.customRules
+        or body.priorities != event.priorities
+    )
+    changed = {"rulesAt": now} if rules_changed else {}
     return found(repo.update_event(event_id, **body.model_dump(), **changed, rulesCheckedAt=now), "event")
+
+
+@router.post("/events/{event_id}/reminder")
+def update_reminder(event_id: str, body: ReminderActionRequest, wedding: Wedding = Depends(my_wedding)) -> PlanStatus:
+    """Persistently dismisses/ignores or deletes the seating update reminder for the current constraint state."""
+    event_or_404(event_id)
+    now = ids.now_iso()
+    updates = {"reminderDismissedAt": now} if body.action == "dismiss" else {"reminderDeletedAt": now}
+    return _status(found(repo.update_event(event_id, **updates), "event"), wedding)
 
 
 # ── Making the plan ───────────────────────────────────────────────────────────

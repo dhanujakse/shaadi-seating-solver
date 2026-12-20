@@ -21,7 +21,7 @@ export default function Invitation() {
     return { invite, parties };
   }, [wedding.weddingId]);
   const names = wedding.coupleOrFamilyNames || wedding.name;
-  const standard = `Vanakkam! We warmly invite you and your family to celebrate the wedding of ${names} (${niceDays(wedding.startDate, wedding.endDate)}).`;
+  const standard = `You and your family are warmly invited to celebrate the wedding of ${names} (${niceDays(wedding.startDate, wedding.endDate)}).`;
   const [message, setMessage] = useState(wedding.inviteMessage ?? standard);
   const [search, setSearch] = useState('');
   const [shown, setShown] = useState(30);
@@ -91,7 +91,8 @@ export default function Invitation() {
               </p>
               {p.separationRequest && <p className="mt-2 rounded-xl bg-[#F8EFD9] px-3 py-2 text-base">They ask: “{p.separationRequest}” <Link className="font-semibold underline" to={`/app/weddings/${wedding.weddingId}/guests?guest=${p.members[0]?.guestId ?? ''}`}>Set who to keep apart</Link></p>}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {p.attending && p.members.length > 1 && <Badge tone="info">Explicit family group · sit together</Badge>}
               {p.possibleDuplicate && <Badge tone="wait">Maybe sent twice</Badge>}
               <Badge tone={p.attending ? 'good' : 'bad'}>{p.attending ? `${p.members.length} coming` : 'Not coming'}</Badge>
               {!isCouple && <Button size="sm" variant="ghost" aria-label={`Remove reply from ${p.primaryGuest}`} busy={busy === `del-${p.partyId}`} onClick={() => removeParty(p)}><Trash2 className="h-4 w-4" /></Button>}

@@ -64,7 +64,6 @@ def create_guests(body: GuestBulkCreate, wedding: Wedding = Depends(my_wedding))
     events, guests = repo.list_events(wedding.weddingId), repo.list_guests(wedding.weddingId)
     _check_guest_ids(wedding.weddingId, *[g.incompatibleGuestIds for g in body.guests])
     known = same.Known(guests)
-    household = {g.familyGroupName: g.familyGroupId for g in guests if g.familyGroupName and g.familyGroupId}
     added: List[Guest] = []
     already = changed = 0
     for row in body.guests:
@@ -75,7 +74,6 @@ def create_guests(body: GuestBulkCreate, wedding: Wedding = Depends(my_wedding))
             continue
         new = _new_guest(row, wedding.weddingId, body.attendingStatus, body.answers, events)
         new.notSameAs = [g.guestId for g in twins]
-        new.familyGroupId = new.familyGroupId or household.get(new.familyGroupName)
         added.append(new)
         known.add(new)
     repo.save_guests(added)
@@ -112,8 +110,16 @@ async def _file(request: Request) -> bytes:
 @router.get("/weddings/{wedding_id}/guests/empty-file")
 def empty_file(kind: str = "xlsx", _: Wedding = Depends(my_wedding)) -> Response:
     if kind == "csv":
-        return Response(guest_file.blank_csv(), media_type="text/csv; charset=utf-8")
-    return Response(guest_file.blank_xlsx(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        return Response(
+            guest_file.blank_csv(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="Guest list.csv"'},
+        )
+    return Response(
+        guest_file.blank_xlsx(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="Guest list.xlsx"'},
+    )
 
 
 @router.post("/weddings/{wedding_id}/guests/check-file")

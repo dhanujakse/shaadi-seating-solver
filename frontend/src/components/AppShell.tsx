@@ -70,7 +70,7 @@ export default function AppShell() {
     ...(data?.wedding.guestSource === 'list' ? [] : [{ to: `${base}/invitation`, label: 'Invitation', icon: MailOpen, on: pathname.endsWith('/invitation') }]),
     ...(isCouple ? [] : [
       { to: `${base}/guests`, label: 'Guests', icon: Users, on: pathname.includes('/guests') },
-      { to: forEvent('seating'), label: 'Seating', icon: Armchair, on: pathname.endsWith('/seating') || pathname.endsWith('/plan') },
+      { to: `${base}/seating`, label: 'Seating', icon: Armchair, on: pathname === `${base}/seating` || pathname.endsWith('/seating') || pathname.endsWith('/plan') },
     ]),
     { to: forEvent('parking'), label: 'Parking', icon: Car, on: pathname.endsWith('/parking') },
   ].filter((l) => !(isCouple && !current && l.label === 'Parking'));

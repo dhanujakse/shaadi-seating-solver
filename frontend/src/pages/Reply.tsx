@@ -80,7 +80,7 @@ export default function Reply({ change = false }: { change?: boolean }) {
       <header className="relative isolate overflow-hidden px-5 pt-14 pb-10 text-center">
         <img src="/assets/hero-courtyard.webp" alt="" className="absolute inset-0 -z-20 h-full w-full object-cover object-[70%_40%]" />
         <div className="absolute inset-0 -z-10 bg-linear-to-b from-[#F8F5ED]/75 to-[#F8F5ED]" />
-        {page && <><p className="font-display text-2xl italic">Vanakkam!</p><h1 className="rise mt-2 text-5xl font-semibold">{page.wedding.coupleNames}</h1><p className="mt-3 text-lg">{niceDays(page.wedding.startDate, page.wedding.endDate)}</p></>}
+        {page && <><p className="font-display text-2xl italic">Warm greetings!</p><h1 className="rise mt-2 text-5xl font-semibold">{page.wedding.coupleNames}</h1><p className="mt-3 text-lg">{niceDays(page.wedding.startDate, page.wedding.endDate)}</p></>}
       </header>
 
       <main className="mx-auto max-w-xl space-y-5 px-4">
@@ -164,7 +164,12 @@ export default function Reply({ change = false }: { change?: boolean }) {
                   </Card>
                   <Card className="space-y-3">
                     <h2 className="text-2xl font-semibold">Anything else?</h2>
-                    <Check label="Seat our family together" checked={form.preferences.familyTogether} onChange={(e) => set({ preferences: { ...form.preferences, familyTogether: e.target.checked } })} />
+                    <Check
+                      label="Seat our family together as an explicit group"
+                      hint={form.attendees.length > 1 ? `All ${form.attendees.length} members in this submission will be saved as an explicit family seating group.` : 'If you add more family members, they will be considered for sitting together.'}
+                      checked={form.preferences.familyTogether}
+                      onChange={(e) => set({ preferences: { ...form.preferences, familyTogether: e.target.checked } })}
+                    />
                     <Check label="We would like a warm seat, away from the wind" checked={form.preferences.warmZone} onChange={(e) => set({ preferences: { ...form.preferences, warmZone: e.target.checked } })} />
                     <Input label="Phone number, if you like" type="tel" autoComplete="tel" maxLength={30} value={form.contactPhone ?? ''} onChange={(e) => set({ contactPhone: e.target.value })} />
                     <TextArea label="Is there anyone you would rather not sit with?" maxLength={300} value={form.separationRequest ?? ''} onChange={(e) => set({ separationRequest: e.target.value })} hint="Only the wedding organizer will see this." />

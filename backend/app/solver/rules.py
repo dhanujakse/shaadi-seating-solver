@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Set
 
-from ..models import CLOSE_FAMILY, ConflictItem, Event, Guest, Layout, LayoutObject, PlanProblem, PlanStatus, RuleSide, SeatRule, ValidateMoveResponse
+from ..models import CLOSE_FAMILY, ConflictItem, CustomOrganiserRule, Event, Guest, Layout, LayoutObject, PlanProblem, PlanStatus, RuleSide, SeatRule, ValidateMoveResponse
 from .places import WARM, Places
 
 
@@ -27,8 +27,8 @@ def guests_to_seat(guests: Iterable[Guest], event: Event) -> List[Guest]:
 
 
 def family_key(g: Guest) -> str:
-    """Guests with the same key are one family."""
-    return g.familyGroupId or g.familyGroupName or g.guestId
+    """Explicit family grouping only: never group guests automatically by shared family name."""
+    return g.familyGroupId or g.guestId
 
 
 def seat_facts(g: Guest) -> tuple:
@@ -36,7 +36,24 @@ def seat_facts(g: Guest) -> tuple:
     return (
         family_key(g), g.category.strip().lower() == "vip", g.isCloseFamily, g.ageCategory or "adult", g.requiresAccessibleSeat,
         g.comfortPreferences, sorted(g.incompatibleGuestIds), sorted(g.preferredCompanionIds),
+        tuple((c.constraintId, c.text.strip(), c.resolved) for c in g.customConstraints),
     )
+
+
+def custom_rule_targets(rule: CustomOrganiserRule, guests: Iterable[Guest]) -> Set[str]:
+    """Resolves which guests an enabled custom organiser rule applies to."""
+    if rule.targetType == "guest":
+        return {g.guestId for g in guests if g.guestId == rule.targetValue}
+    if rule.targetType == "vip":
+        return {g.guestId for g in guests if g.category.strip().lower() == "vip" or g.isCloseFamily}
+    if rule.targetType == "elderly":
+        return {g.guestId for g in guests if g.ageCategory == "elderly"}
+    if rule.targetType == "family":
+        return {g.guestId for g in guests if family_key(g) == rule.targetValue}
+    if rule.targetValue == CLOSE_FAMILY:
+        close = {family_key(g) for g in guests if g.isCloseFamily}
+        return {g.guestId for g in guests if family_key(g) in close}
+    return {g.guestId for g in guests if g.category.strip().casefold() == rule.targetValue.strip().casefold()}
 
 
 def needs_restroom(g: Guest) -> bool:
@@ -151,6 +168,9 @@ def check(layout: Layout, guests: List[Guest], event: Event, assignments: Dict[s
             add("warning", "BUSY_SPOT", f"People rush past this chair, which can be tiring for a senior like {name}.", [gid], obj)
         if guest.comfortPreferences.preferSheltered and obj.comfortType not in WARM:
             add("warning", "WARM_SEAT_WANTED", f"{name} asked for a warm seat, but {obj.label} is in the open.", [gid], obj)
+        for cc in guest.customConstraints:
+            if not cc.resolved:
+                add("warning", "CUSTOM_CONSTRAINT_REVIEW", f"{name} has a custom constraint needing review: “{cc.text}”.", [gid], obj)
 
     for obj in layout.objects:
         here = at_table.get(obj.objectId, [])
@@ -180,6 +200,38 @@ def check(layout: Layout, guests: List[Guest], event: Event, assignments: Dict[s
     for a, b in sorted(separated_pairs(guests)):
         if a in table_of and b in table_of and table_of[a].objectId == table_of[b].objectId:
             add("hard", "INCOMPATIBLE_PAIR", f"{people[a].name} and {people[b].name} must not share a table, but both are at {table_of[a].label}.", [a, b], table_of[a])
+
+    # Custom organiser rules validation
+    table_ids = {o.objectId: o for o in layout.objects if o.seats}
+    for cr in event.customRules:
+        if not cr.enabled:
+            continue
+        targets = custom_rule_targets(cr, guests)
+        if cr.action == "custom":
+            add("warning", "CUSTOM_RULE_REVIEW", f"Custom rule “{cr.name}” requires organiser review ({cr.description}).", sorted(targets))
+        elif cr.action == "reserve_table":
+            if cr.actionTargetId in table_ids and targets:
+                obj = table_ids[cr.actionTargetId]
+                held = {s.reservedForGuestId for s in obj.seats}
+                for gid in at_table.get(obj.objectId, []):
+                    if gid in people and gid not in held and gid not in targets:
+                        sev = "hard" if cr.priority == "must" else "warning"
+                        add(sev, "CUSTOM_TABLE_KEPT", f"Custom rule “{cr.name}” reserves {obj.label}, but {people[gid].name} sits there.", [gid], obj)
+            elif not cr.actionTargetId or cr.actionTargetId not in table_ids:
+                add("warning", "CUSTOM_RULE_REVIEW", f"Custom rule “{cr.name}” references a table that is not on the layout.", sorted(targets))
+        elif cr.action == "apart_from_guest" and cr.actionTargetId in people:
+            other_id = cr.actionTargetId
+            if other_id in table_of:
+                for gid in targets:
+                    if gid != other_id and gid in table_of and table_of[gid].objectId == table_of[other_id].objectId:
+                        sev = "hard" if cr.priority == "must" else "warning"
+                        add(sev, "CUSTOM_APART", f"Custom rule “{cr.name}” keeps {people[gid].name} apart from {people[other_id].name}.", [gid, other_id], table_of[gid])
+        elif cr.action == "avoid_area" and cr.actionTargetId in table_ids:
+            obj = table_ids[cr.actionTargetId]
+            for gid in at_table.get(obj.objectId, []):
+                if gid in targets:
+                    sev = "hard" if cr.priority == "must" else "warning"
+                    add(sev, "CUSTOM_AVOID_AREA", f"Custom rule “{cr.name}” avoids {obj.label} for {people[gid].name}.", [gid], obj)
     return out
 
 
@@ -216,8 +268,8 @@ def preflight(layout: Layout, guests: List[Guest], event: Event) -> List[PlanPro
     have = sum(s.isAccessible for t in tables for s in t.seats)
     if have < len(need):
         problems.append(PlanProblem(
-            code="NOT_ENOUGH_ACCESSIBLE", canAutoFix=True, guests=[g.name for g in need],
-            message=f"{len(need)} guests need a wheelchair-friendly seat but only {have} chairs are marked that way.",
+            code="NOT_ENOUGH_ACCESSIBLE", canAutoFix=False, guests=[g.name for g in need],
+            message=f"{len(need)} {'guest needs' if len(need) == 1 else 'guests need'} a wheelchair-friendly seat, and {have} {'chair is' if have == 1 else 'chairs are'} confirmed. Please select wheelchair-accessible seating on the layout.",
         ))
     return problems
 

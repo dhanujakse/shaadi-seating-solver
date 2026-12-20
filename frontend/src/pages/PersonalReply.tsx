@@ -26,7 +26,7 @@ export default function PersonalReply() {
   return (
     <main className="mx-auto max-w-xl space-y-5 px-4 py-12">
       <header className="text-center">
-        <p className="font-display text-2xl italic">Vanakkam, {guestName}!</p>
+        <p className="font-display text-2xl italic">Warm greetings, {guestName}!</p>
         <h1 className="mt-2 text-5xl font-semibold">{wedding.coupleNames}</h1>
         <p className="mt-3 text-lg">{event.name}, {niceDate(event.date)}, {niceTime(event.startTime)}</p>
         {event.venue && <p className="text-base text-[#4D5A52]">{[event.venue.name, event.venue.address].filter(Boolean).join(', ')}</p>}

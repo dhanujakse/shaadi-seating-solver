@@ -96,7 +96,7 @@ def finish(job_id: str) -> Dict[str, Any]:
     if result is None:
         raise PlanStopped("The plan was lost. Please try again.")
     repo.save_job(job.model_copy(update={"step": "Double-checking every rule"}))
-    if result.status in ("OPTIMAL", "FEASIBLE"):
+    if result.status in ("OPTIMAL", "FEASIBLE") and not job.request.previewOnly:
         chairs = {a.seatId: a.guestId for a in result.assignments}
         if any(c.severity == "hard" for c in rules.check(layout, guests, event, chairs)):
             raise PlanStopped("The guest list changed while the plan was being made. Please try again.")

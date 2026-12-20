@@ -122,8 +122,8 @@ export function hash(text: string): number {
 export const CLOTHES = ['#4B7A63', '#C4675B', '#CF8F3F', '#5A6EA0', '#8A6BB0', '#2F7F86', '#A9587C', '#7C8C3B', '#B0703F', '#40608A'];
 export const clothesOf = (family: string) => CLOTHES[hash(family) % CLOTHES.length];
 
-/** Guests with the same key are one family, as on the server. */
-export const familyOf = (g: Pick<Guest, 'guestId'> & Partial<Guest>) => g.familyGroupId || g.familyGroupName || g.guestId;
+/** Guests with the same key belong to an explicit seating group; shared names never auto-group. */
+export const familyOf = (g: Pick<Guest, 'guestId'> & Partial<Guest>) => g.familyGroupId || g.guestId;
 
 /** What a guest looks like. The same person always looks the same, in 2D and in 3D. */
 export interface Look { age: Age; gender: Gender | null; wheelchair: boolean; host: boolean; skin: string; hair: string; clothes: string }

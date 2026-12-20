@@ -72,9 +72,12 @@ function Field({ label, hint, children }: { label?: string; hint?: string; child
 }
 type FieldProps = { label?: string; hint?: string };
 
-export function Input({ label, hint, className = '', ...props }: React.InputHTMLAttributes<HTMLInputElement> & FieldProps) {
-  return <Field label={label} hint={hint}>{(link) => <input className={`${FIELD} ${className}`} {...link} {...props} />}</Field>;
-}
+export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement> & FieldProps>(function Input(
+  { label, hint, className = '', ...props },
+  ref,
+) {
+  return <Field label={label} hint={hint}>{(link) => <input ref={ref} className={`${FIELD} ${className}`} {...link} {...props} />}</Field>;
+});
 export function TextArea({ label, hint, className = '', ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement> & FieldProps) {
   return <Field label={label} hint={hint}>{(link) => <textarea rows={3} className={`${FIELD} ${className}`} {...link} {...props} />}</Field>;
 }

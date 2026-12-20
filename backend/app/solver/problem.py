@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from ..models import Event, Guest, Layout, LayoutObject, OptimizationRequest
 from .changes import may_move
 from .places import Places
-from .rules import OwnRule, capacity_of, family_key, guests_to_seat, host_families, kept_tables, needs_restroom, own_rules, separated_pairs, status_for
+from .rules import OwnRule, capacity_of, custom_rule_targets, family_key, guests_to_seat, host_families, kept_tables, needs_restroom, own_rules, separated_pairs, status_for
 
 LEVEL = {"off": 0.0, "low": 0.4, "normal": 1.0, "high": 2.5}
 MUST = 1_000_000  # leaving someone without a chair is never worth it
@@ -59,6 +59,9 @@ class Problem:
     loose: Dict[str, float] = field(default_factory=dict)  # guests who were changed since the last plan, and their families
     own: List[OwnRule] = field(default_factory=list)
     kept: Dict[int, Set[int]] = field(default_factory=dict)  # table -> the own rules that keep it for somebody
+    custom_near: Dict[int, List[Tuple[str, int]]] = field(default_factory=dict)  # group -> [(place, weight)]
+    custom_avoid: Dict[int, Set[int]] = field(default_factory=dict)  # group -> table indices to avoid
+    custom_keep_tables: Dict[int, Set[int]] = field(default_factory=dict)  # table -> group indices allowed
     comfort: List[List[int]] = field(default_factory=list)  # [group][table] -> cost of one person sitting there
     foes_of: Dict[int, Set[int]] = field(default_factory=lambda: defaultdict(set))
 
@@ -103,6 +106,10 @@ class Problem:
         g = self.groups[c]
         if g.only_table >= 0:
             return g.only_table == t
+        if c in self.custom_avoid and t in self.custom_avoid[c]:
+            return False
+        if t in self.custom_keep_tables and c not in self.custom_keep_tables[t]:
+            return False
         return t not in self.kept or any((i, 0) in g.own for i in self.kept[t])
 
     def seat_cost(self, g: Group, t: int) -> int:
@@ -119,9 +126,9 @@ class Problem:
         if g.host and not g.accessible and at.has_stage:
             cost += w["host"] * (at.front[t] / 2 + 5 * (not at.near_stage[t]))
         if restroom := at.restroom(t, g.accessible):
-            if g.restroom:
+            if g.restroom and w["restroom"] > 0:
                 cost += (0 if restroom[2] else w["restroom"]) + 2 * restroom[0]
-            elif g.elder:  # for other seniors it only decides between places that are equally good
+            elif g.elder and w["place"] > 0:  # for other seniors it only decides between places that are equally good
                 cost += w["place"] * restroom[0] / 8
         for wanted, place in ((g.entrance, "entrance"), (g.stage, "stage")):
             if wanted and (near := at.near(place, t, g.accessible)):
@@ -183,6 +190,13 @@ def build(layout: Layout, guests: List[Guest], event: Event, req: OptimizationRe
         tuple(sorted((g.guestId, o))) for g in people.values() for o in g.preferredCompanionIds if o in people and o != g.guestId
     } - pairs
     alone = {x for p in pairs | friend_pairs for x in p} | set(pinned)
+    active_custom = [r for r in event.customRules if r.enabled]
+    custom_targets = [(r, custom_rule_targets(r, people.values())) for r in active_custom]
+    for r, tgts in custom_targets:
+        if r.action in ("apart_from_guest", "near_stage", "near_entrance", "near_restroom", "reserve_table", "avoid_area"):
+            alone.update(tgts)
+            if r.action == "apart_from_guest" and r.actionTargetId in people:
+                alone.add(r.actionTargetId)
 
     before = {g: s for s, g in layout.assignments.items() if g in people and s in table_of_seat} if req.preserveExisting else {}
     p = req.priorities or event.priorities
@@ -190,7 +204,7 @@ def build(layout: Layout, guests: List[Guest], event: Event, req: OptimizationRe
     loose = may_move(layout, guests, event) if before else {}
 
     own = own_rules(event, guests)
-    kept = {places.index[oid]: {own.index(r) for r in keepers} for oid, keepers in kept_tables(own, layout).items()}
+    kept = {places.index[oid]: {own.index(r) for r in keepers} for oid, keepers in kept_tables(own, layout).items()} if p.reserveDesignatedAreas else {}
 
     buckets: Dict[tuple, List[str]] = defaultdict(list)
     for g in people.values():
@@ -200,10 +214,10 @@ def build(layout: Layout, guests: List[Guest], event: Event, req: OptimizationRe
             g.requiresAccessibleSeat and g.guestId not in pinned,
             g.ageCategory == "child",
             elder,
-            elder or c.preferSheltered or c.preferNearIndoor,
-            elder or c.preferShortWalk,
-            family_key(g) in hosts,
-            needs_restroom(g),
+            (elder and p.elderlyWarmAreas) or c.preferSheltered or c.preferNearIndoor,
+            (elder and p.prioritiseElderlyComfort) or c.preferShortWalk,
+            p.prioritiseVip and (family_key(g) in hosts),
+            needs_restroom(g) if (p.accessibleNearFacilities or not g.requiresAccessibleSeat) else False,
             c.preferNearEntrance,
             c.preferNearStage,
             tuple((i, side) for i, r in enumerate(own) for side, names in enumerate((r.who, r.other)) if g.guestId in names),
@@ -222,17 +236,17 @@ def build(layout: Layout, guests: List[Guest], event: Event, req: OptimizationRe
         "wheel": 2000,                                            # a wheelchair user far from the entrance
         "alone": 400,                                             # child without an adult, wheelchair user without help
         # between these two comes Group.keep: 150 to move someone who already has a seat
-        "split": round(100 * LEVEL[p.familyTogether]),
-        "restroom": 90,                                           # far from a restroom; just less than splitting the family
+        "split": round(100 * LEVEL[p.familyTogether]) if p.respectExplicitFamilyGroups else 0,
+        "restroom": 90 if p.accessibleNearFacilities else 0,     # far from a restroom; just less than splitting the family
         "together": 80,                                           # two families the organizer wants at one table
         "wish": 45,                                               # far from the stage or entrance somebody asked for; two such wishes do not split a family
         "friends": 40,
         "kept": 15,                                               # not at the table that is kept for them
         "own": 2,                                                 # times 0 to 10, like the two below: a group the organizer wants in one part of the hall
-        "place": round(2 * LEVEL[p.shortWalk]),                   # times 0 to 10: far from both the entrance and the stage
-        "host": round(2 * LEVEL[p.hostsNearStage]),               # times 0 to 10: far from the stage
-        "calm": round(18 * LEVEL[p.shortWalk]),
-        "warm": round(12 * LEVEL[p.warmSeats]),
+        "place": round(2 * LEVEL[p.shortWalk]) if p.prioritiseElderlyComfort else 0,
+        "host": round(2 * LEVEL[p.hostsNearStage]) if p.prioritiseVip else 0,
+        "calm": round(18 * LEVEL[p.shortWalk]) if p.prioritiseElderlyComfort else 0,
+        "warm": round(12 * LEVEL[p.warmSeats]) if p.elderlyWarmAreas else 0,
         "child": 8,
         "balance": 2,
     }
@@ -245,7 +259,39 @@ def build(layout: Layout, guests: List[Guest], event: Event, req: OptimizationRe
         pinned=pinned, blocked=blocked, before=before, table_before={g: table_of_seat[s] for g, s in before.items()},
         weight=weight, loose=loose, own=own, kept=kept, target=max(average, math.ceil(0.7 * max(cap, default=1))),
     )
-    problem.comfort = [[problem.seat_cost(g, t) for t in range(len(tables))] for g in groups]
+    # Apply interpretable enabled custom organiser rules
+    prio_w = {"must": 120, "high": 24, "normal": 10, "low": 4}
+    for r, tgts in custom_targets:
+        if r.action == "apart_from_guest" and r.actionTargetId in group_of:
+            other_c = group_of[r.actionTargetId]
+            for gid in tgts:
+                if gid in group_of and group_of[gid] != other_c:
+                    a, b = sorted((group_of[gid], other_c))
+                    problem.foes.add((a, b))
+        elif r.action == "reserve_table" and r.actionTargetId in places.index and p.reserveDesignatedAreas:
+            t_idx = places.index[r.actionTargetId]
+            allowed_cs = {group_of[gid] for gid in tgts if gid in group_of}
+            if allowed_cs:
+                problem.custom_keep_tables.setdefault(t_idx, set()).update(allowed_cs)
+        elif r.action == "avoid_area" and r.actionTargetId in places.index and p.avoidRestrictedAreas:
+            t_idx = places.index[r.actionTargetId]
+            for gid in tgts:
+                if gid in group_of:
+                    problem.custom_avoid.setdefault(group_of[gid], set()).add(t_idx)
+        elif r.action in ("near_stage", "near_entrance", "near_restroom"):
+            place = r.action.removeprefix("near_")
+            for gid in tgts:
+                if gid in group_of:
+                    problem.custom_near.setdefault(group_of[gid], []).append((place, prio_w.get(r.priority, 10)))
+
+    def custom_cost(c: int, t: int) -> int:
+        base = problem.seat_cost(groups[c], t)
+        for place, pw in problem.custom_near.get(c, ()):
+            if near := places.near(place, t, groups[c].accessible):
+                base += round(pw * (near[0] / 2 + 5 * (not near[2])))
+        return base
+
+    problem.comfort = [[custom_cost(c, t) for t in range(len(tables))] for c in range(len(groups))]
     for a, b in problem.foes:
         problem.foes_of[a].add(b)
         problem.foes_of[b].add(a)

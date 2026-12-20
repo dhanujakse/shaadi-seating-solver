@@ -65,14 +65,15 @@ def _grid(count: int, cell_w: float, cell_h: float, make, venue: str, top: float
     return items, width, top + rows * cell_h + 110
 
 
-def _finish(tables: List[LayoutObject], width: float, height: float, stage: str = "Stage", extras: List[LayoutObject] = []) -> Room:
+def _finish(tables: List[LayoutObject], width: float, height: float, stage: str = "Stage", extras: List[LayoutObject] = [], auto_accessible: bool = True) -> Room:
     room = [
         _object("stage", stage, width / 2 - 170, 30, 340, 84),
         _object("entrance", "Main entrance", width / 2 - 80, height - 60, 160, 44, "protected_route"),
         *extras, *tables,
     ]
-    people = sum(len(t.seats) for t in tables)
-    mark_accessible(Layout(layoutId="", eventId="", weddingId="", updatedAt="", canvasWidth=width, canvasHeight=height, objects=room), max(2, math.ceil(people * 0.05)))
+    if auto_accessible:
+        people = sum(len(t.seats) for t in tables)
+        mark_accessible(Layout(layoutId="", eventId="", weddingId="", updatedAt="", canvasWidth=width, canvasHeight=height, objects=room), max(2, math.ceil(people * 0.05)))
     return room, round(width), round(height)
 
 
@@ -100,7 +101,7 @@ def mark_accessible(layout: Layout, wanted: int) -> None:
                     s.isAccessible, here, missing = True, here + 1, missing - 1
 
 
-def build_room(template: str, guests: int, seats_per_table: int = 10, venue: str = "indoor") -> Room:
+def build_room(template: str, guests: int, seats_per_table: int = 10, venue: str = "indoor", auto_accessible: bool = True) -> Room:
     guests = max(1, guests)
     if template in ("round_table", "mixed"):
         n = math.ceil(guests / seats_per_table)
@@ -115,13 +116,13 @@ def build_room(template: str, guests: int, seats_per_table: int = 10, venue: str
         while True:
             items, w, h = _grid(n, cell, cell, make, venue)
             if sum(len(t.seats) for t in items) >= guests:
-                return _finish(items, w, h)
+                return _finish(items, w, h, auto_accessible=auto_accessible)
             n += 1
 
     if template == "long_table":
         cell = math.ceil(seats_per_table / 2) * 34 + 24 + 44
         n = math.ceil(guests / seats_per_table)
-        return _finish(*_grid(n, cell, 140, lambda i, x, y, c: long_table(f"Table {i + 1}", x, y, seats_per_table, c), venue))
+        return _finish(*_grid(n, cell, 140, lambda i, x, y, c: long_table(f"Table {i + 1}", x, y, seats_per_table, c), venue), auto_accessible=auto_accessible)
 
     if template == "two_block":
         per_side = 6 if guests <= 100 else 8 if guests <= 240 else 12
@@ -135,7 +136,7 @@ def build_room(template: str, guests: int, seats_per_table: int = 10, venue: str
             items.append(chair_row(f"Left row {r + 1}", mid - 40 - block, y, per_side, _comfort(venue, 0)))
             items.append(chair_row(f"Right row {r + 1}", mid + 40, y, per_side, _comfort(venue, 1)))
         height = top + rows * 56 + 110
-        return _finish(items, width, height, "Mandap / Stage", [_object("aisle", "Aisle", mid - 28, 130, 56, rows * 56 + 30, "protected_route")])
+        return _finish(items, width, height, "Mandap / Stage", [_object("aisle", "Aisle", mid - 28, 130, 56, rows * 56 + 30, "protected_route")], auto_accessible=auto_accessible)
 
     if template == "u_shape":
         sides = max(1, math.ceil(guests / (3 * seats_per_table)))
@@ -150,7 +151,7 @@ def build_room(template: str, guests: int, seats_per_table: int = 10, venue: str
             items.append(long_table(f"Right wing {i + 1}", x0 + 2 * length, y, seats_per_table, _comfort(venue, 1)))
         for i in range(sides):  # the base of the U closes the far end
             items.append(long_table(f"Centre {i + 1}", x0 + length, top + arms * 130 + i * 130, seats_per_table, _comfort(venue, 0.5)))
-        return _finish(items, width, top + (arms + sides) * 130 + 110)
+        return _finish(items, width, top + (arms + sides) * 130 + 110, auto_accessible=auto_accessible)
 
     if template == "semi_circular":
         items, radius, total, row = [], 170.0, 0, 1
@@ -172,7 +173,7 @@ def build_room(template: str, guests: int, seats_per_table: int = 10, venue: str
                 w, h = max(p[0] for p in pts) + 20 - x0, max(p[1] for p in pts) + 20 - y0
                 items.append(_object("chair", f"Row {row}{chr(65 + b)}", x0, y0, w, h, _comfort(venue, x0 / width), [(px - x0, py - y0) for px, py in pts]))
             row += 1
-        return _finish(items, width, cy + arcs[-1][0] + 130)
+        return _finish(items, width, cy + arcs[-1][0] + 130, auto_accessible=auto_accessible)
 
     # lounge: a four-seat sofa facing two three-seat sofas around a low table
     n = math.ceil(guests / 10)
@@ -184,7 +185,7 @@ def build_room(template: str, guests: int, seats_per_table: int = 10, venue: str
         return [sofa(f"Lounge {i + 1}A", x + 50, y, 4, warm), sofa(f"Lounge {i + 1}B", x, y + 128, 3, warm), sofa(f"Lounge {i + 1}C", x + 145, y + 128, 3, warm)]
 
     nested, w, h = _grid(n, 320, 230, cluster, venue)  # type: ignore[arg-type]
-    return _finish([s for group in nested for s in group], w, h, "Stage", extras)  # type: ignore[attr-defined]
+    return _finish([s for group in nested for s in group], w, h, "Stage", extras, auto_accessible=auto_accessible)  # type: ignore[attr-defined]
 
 
 def add_what_is_missing(layout: Layout, guests: int, accessible: int, seats_per_table: int = 10, venue: str = "indoor") -> Layout:

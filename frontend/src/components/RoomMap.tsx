@@ -1,5 +1,5 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Minus, Plus } from 'lucide-react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Minus, Plus, Trash2 } from 'lucide-react';
 import { COUPLE, familyOf, kindOf, lookOf, seatPoint, stageOf, WARM } from '../room';
 import type { Guest, Room, RoomObject } from '../types';
 import type { Focus, Point, Walk, Walks } from '../walks';
@@ -10,12 +10,16 @@ const PLAIN_FILL: Partial<Record<RoomObject['type'], string>> = {
   comfort_zone: '#E4EFE7', parking_zone: '#E3E7EE',
 };
 
-const Piece = memo(function Piece({ o, taken, selected, seatId, editing, choosing, unit, onPick, onSeat, onMove }: {
-  o: RoomObject; taken: string; selected: boolean; seatId: string | null; editing: boolean; choosing: boolean; unit: () => number;
+const Piece = memo(function Piece({ o, taken, selected, seatId, editing, choosing, clientToSvg, draggingOverTrash, isOverTrash, onDragState, onPick, onSeat, onMove, onDropDelete }: {
+  o: RoomObject; taken: string; selected: boolean; seatId: string | null; editing: boolean; choosing: boolean;
+  clientToSvg: (clientX: number, clientY: number) => { x: number; y: number };
+  draggingOverTrash: boolean; isOverTrash: (clientX: number, clientY: number) => boolean;
+  onDragState: (id: string | null, overTrash: boolean) => void;
   onPick: (id: string) => void; onSeat: (seatId: string, objectId: string) => void; onMove: (id: string, x: number, y: number) => void;
+  onDropDelete?: (id: string) => void;
 }) {
   const [shift, setShift] = useState<{ x: number; y: number } | null>(null);
-  const from = useRef<{ x: number; y: number } | null>(null);
+  const dragRef = useRef<{ startClientX: number; startClientY: number; startSvgX: number; startSvgY: number; active: boolean } | null>(null);
   const full = new Set(taken.split(' '));
   const seated = o.seats.filter((s) => full.has(s.seatId)).length;
   const isTable = o.seats.length > 0;
@@ -31,25 +35,53 @@ const Piece = memo(function Piece({ o, taken, selected, seatId, editing, choosin
     <g
       transform={`translate(${o.x + (shift?.x ?? 0)} ${o.y + (shift?.y ?? 0)}) rotate(${o.rotation})`}
       data-piece={o.label}
-      style={{ cursor: editing ? 'grab' : undefined, touchAction: editing ? 'none' : undefined }}
-      onPointerDown={editing ? (e) => {
+      style={{ cursor: editing ? 'grab' : 'pointer', touchAction: editing ? 'none' : undefined, opacity: draggingOverTrash ? 0.55 : 1 }}
+      onPointerDown={(e) => {
+        e.stopPropagation();
         onPick(o.objectId);
-        from.current = { x: e.clientX, y: e.clientY };
-      } : undefined}
+        if (editing) {
+          e.preventDefault();
+          const pt = clientToSvg(e.clientX, e.clientY);
+          dragRef.current = { startClientX: e.clientX, startClientY: e.clientY, startSvgX: pt.x, startSvgY: pt.y, active: false };
+        }
+      }}
       onPointerMove={editing ? (e) => {
-        if (!from.current) return;
-        const [dx, dy] = [e.clientX - from.current.x, e.clientY - from.current.y];
-        if (!shift && Math.hypot(dx, dy) < 4) return; // still a tap: holding on now would swallow taps on chairs
-        if (!shift) e.currentTarget.setPointerCapture(e.pointerId);
-        setShift({ x: dx * unit(), y: dy * unit() });
+        const d = dragRef.current;
+        if (!d) return;
+        if (!d.active && Math.hypot(e.clientX - d.startClientX, e.clientY - d.startClientY) < 4) return; // still a tap: holding on now would swallow taps on chairs
+        if (!d.active) {
+          d.active = true;
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore on synthetic events */ }
+        }
+        const cur = clientToSvg(e.clientX, e.clientY);
+        setShift({ x: cur.x - d.startSvgX, y: cur.y - d.startSvgY });
+        onDragState(o.objectId, isOverTrash(e.clientX, e.clientY));
       } : undefined}
-      onPointerUp={editing ? () => {
-        if (shift) onMove(o.objectId, Math.max(0, snap(o.x + shift.x)), Math.max(0, snap(o.y + shift.y)));
-        from.current = null;
+      onPointerUp={editing ? (e) => {
+        const d = dragRef.current;
+        dragRef.current = null;
+        const wasDragging = Boolean(d?.active);
+        if (wasDragging) {
+          try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+        }
+        const cur = d ? clientToSvg(e.clientX, e.clientY) : null;
+        const dxSvg = d && cur ? cur.x - d.startSvgX : shift?.x ?? 0;
+        const dySvg = d && cur ? cur.y - d.startSvgY : shift?.y ?? 0;
+        const droppedInTrash = wasDragging && isOverTrash(e.clientX, e.clientY);
+        onDragState(null, false);
         setShift(null);
+        if (droppedInTrash && onDropDelete) {
+          onDropDelete(o.objectId);
+          return;
+        }
+        if (wasDragging) onMove(o.objectId, Math.max(0, snap(o.x + dxSvg)), Math.max(0, snap(o.y + dySvg)));
       } : undefined}
-      onPointerCancel={() => { from.current = null; setShift(null); }}
+      onPointerCancel={() => { onDragState(null, false); dragRef.current = null; setShift(null); }}
     >
+      {selected && (round
+        ? <circle cx={o.width / 2} cy={o.height / 2} r={o.width / 2 - 19} fill="none" stroke="#C6A66A" strokeWidth={2.5} strokeDasharray="5 3" pointerEvents="none" />
+        : <rect x={(inset && o.type === 'square_table' ? inset : 0) - 5} y={inset - 5} width={o.width - (o.type === 'square_table' ? inset * 2 : 0) + 10} height={o.height - inset * 2 + 10} rx={area ? 14 : 12} fill="none" stroke="#C6A66A" strokeWidth={2.5} strokeDasharray="5 3" pointerEvents="none" />
+      )}
       {round
         ? <circle cx={o.width / 2} cy={o.height / 2} r={o.width / 2 - 26} fill={open ? '#F4EEE0' : '#E7EFE5'} stroke={line} strokeWidth={selected ? 3 : 1.5} />
         : <rect x={inset && o.type === 'square_table' ? inset : 0} y={inset} width={o.width - (o.type === 'square_table' ? inset * 2 : 0)} height={o.height - inset * 2} rx={area ? 10 : 8}
@@ -71,7 +103,9 @@ const Piece = memo(function Piece({ o, taken, selected, seatId, editing, choosin
         <text x={o.width / 2} y={o.height / 2 + 13} textAnchor="middle" fontSize={11} fill="#4D5A52" pointerEvents="none">{seated} of {o.seats.length}</text>
       )}
       {o.seats.map((s) => (
-        <g key={s.seatId} data-seat={s.seatId} data-empty={!full.has(s.seatId) || undefined} transform={`translate(${s.relX} ${s.relY})`} style={{ cursor: 'pointer' }} onClick={() => onSeat(s.seatId, o.objectId)}>
+        <g key={s.seatId} data-seat={s.seatId} data-empty={!full.has(s.seatId) || undefined} transform={`translate(${s.relX} ${s.relY})`} style={{ cursor: 'pointer' }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); onSeat(s.seatId, o.objectId); }}>
           <circle r={14} fill="transparent" />
           {choosing && !full.has(s.seatId) && <circle r={15} fill="#3E7B5C" fillOpacity={0.28} />}
           <circle r={10.5} fill={s.isAccessible ? '#E4E9FB' : '#fff'} stroke={seatId === s.seatId ? '#9F7B38' : s.isAccessible ? '#4357A8' : s.reservedForGuestId ? '#C6A66A' : '#A9A491'} strokeWidth={seatId === s.seatId ? 4 : 1.3} />
@@ -114,18 +148,37 @@ const Person = memo(function Person({ guest, host, x, y, label, walk, startedAt,
   );
 });
 
-export default function RoomMap({ room, guests, hosts, editing, choosing, walks, focus, way, selectedPiece, selectedSeat, selectedGuest, onPickPiece, onPickSeat, onPickGuest, onMovePiece, onDropGuest }: {
+export default function RoomMap({ room, guests, hosts, editing, choosing, walks, focus, way, selectedPiece, selectedSeat, selectedGuest, onPickPiece, onPickSeat, onPickGuest, onMovePiece, onDropGuest, onDropDelete }: {
   room: Room; guests: Map<string, Guest>; hosts: Set<string>; editing: boolean; choosing: boolean; walks: Walks | null; focus: Focus | null; way: Point[] | null;
   selectedPiece: string | null; selectedSeat: string | null; selectedGuest: string | null;
   onPickPiece: (id: string | null) => void; onPickSeat: (seatId: string, objectId: string) => void; onPickGuest: (guestId: string) => void;
   onMovePiece: (id: string, x: number, y: number) => void; onDropGuest: (guestId: string, seatId: string) => void;
+  onDropDelete?: (id: string) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
+  const trashRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
-  const unit = useRef(() => room.canvasWidth);
-  unit.current = () => room.canvasWidth / (svg.current?.getBoundingClientRect().width || 1);
-  const unitNow = useRef(() => unit.current()).current;
+  const [dragTrash, setDragTrash] = useState<{ id: string | null; over: boolean }>({ id: null, over: false });
+  const isOverTrash = useCallback((clientX: number, clientY: number) => {
+    const rect = trashRef.current?.getBoundingClientRect();
+    if (!rect) return false;
+    const pad = 8;
+    return clientX >= rect.left - pad && clientX <= rect.right + pad && clientY >= rect.top - pad && clientY <= rect.bottom + pad;
+  }, []);
+  const handleDragState = useCallback((id: string | null, over: boolean) => {
+    setDragTrash((prev) => (prev.id === id && prev.over === over ? prev : { id, over }));
+  }, []);
+  const dimsRef = useRef({ w: room.canvasWidth, h: room.canvasHeight });
+  dimsRef.current = { w: room.canvasWidth, h: room.canvasHeight };
+  const clientToSvg = useRef((clientX: number, clientY: number) => {
+    const rect = svg.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0 || rect.height === 0) return { x: clientX, y: clientY };
+    return {
+      x: ((clientX - rect.left) / rect.width) * dimsRef.current.w,
+      y: ((clientY - rect.top) / rect.height) * dimsRef.current.h,
+    };
+  }).current;
 
   const { people, sorted } = useMemo(() => {
     const spots: { guest: Guest; x: number; y: number; table: string; side: { x: number; y: number; side: 'start' | 'middle' | 'end' } }[] = [];
@@ -195,7 +248,7 @@ export default function RoomMap({ room, guests, hosts, editing, choosing, walks,
         <svg
           ref={svg}
           viewBox={`0 0 ${room.canvasWidth} ${room.canvasHeight}`}
-          style={{ width: `${zoom * 100}%`, display: 'block', userSelect: 'none' }}
+          style={{ width: `${zoom * 100}%`, display: 'block', userSelect: 'none', touchAction: editing ? 'none' : 'pan-x pan-y' }}
           role="img"
           aria-label={`Room with ${room.objects.filter((o) => o.seats.length).length} tables and ${people.length} seated guests`}
           onDragOver={(e) => e.preventDefault()}
@@ -212,7 +265,9 @@ export default function RoomMap({ room, guests, hosts, editing, choosing, walks,
           {sorted.map((o) => (
             <Piece
               key={o.objectId} o={o} taken={o.seats.filter((s) => room.assignments[s.seatId]).map((s) => s.seatId).join(' ')} selected={selectedPiece === o.objectId}
-              seatId={o.seats.some((s) => s.seatId === selectedSeat) ? selectedSeat : null} editing={editing} choosing={choosing} unit={unitNow} onPick={onPickPiece} onSeat={onPickSeat} onMove={onMovePiece}
+              seatId={o.seats.some((s) => s.seatId === selectedSeat) ? selectedSeat : null} editing={editing} choosing={choosing} clientToSvg={clientToSvg}
+              draggingOverTrash={dragTrash.id === o.objectId && dragTrash.over} isOverTrash={isOverTrash} onDragState={handleDragState}
+              onPick={onPickPiece} onSeat={onPickSeat} onMove={onMovePiece} onDropDelete={onDropDelete}
             />
           ))}
           {!editing && stage && COUPLE.map((look, i) => <g key={look.clothes} transform={`translate(${stage.x + (i ? 92 : -92)} ${stage.y + 4}) scale(1.35)`} pointerEvents="none"><Figure look={look} /></g>)}
@@ -232,6 +287,23 @@ export default function RoomMap({ room, guests, hosts, editing, choosing, walks,
           )}
         </svg>
       </div>
+      {editing && onDropDelete && (
+        <div
+          ref={trashRef}
+          data-trash-zone
+          aria-label="Drop seating element here to delete"
+          className={`pointer-events-none flex items-center gap-2 rounded-2xl border-2 px-4 py-2.5 text-sm font-semibold transition-all max-sm:self-end sm:absolute sm:right-3 sm:bottom-3 sm:z-20 ${
+            dragTrash.over
+              ? 'scale-110 border-[#8A2F27] bg-[#F9ECEA] text-[#8A2F27] ring-4 ring-[#8A2F27]/20 shadow-xl'
+              : dragTrash.id
+                ? 'scale-105 border-[#C6A66A] bg-[#FFF8EB] text-[#10291F] shadow-md'
+                : 'border-dashed border-[#CFC7B2] bg-[#FBF8F1]/92 text-[#5C6860] shadow-xs'
+          }`}
+        >
+          <Trash2 className={`h-4 w-4 shrink-0 ${dragTrash.over ? 'animate-bounce' : ''}`} aria-hidden />
+          <span>{dragTrash.over ? 'Drop to delete' : dragTrash.id ? 'Drop here to delete' : 'Drag here to delete'}</span>
+        </div>
+      )}
       <div className="flex overflow-hidden max-sm:self-end sm:absolute sm:top-3 sm:right-3 rounded-xl border border-[#CFC7B2] bg-white shadow-sm">
         <button type="button" aria-label="Zoom out" disabled={zoom <= 1} className="cursor-pointer p-2.5 hover:bg-[#F2ECE0] disabled:opacity-40" onClick={() => setZoom((z) => Math.max(1, z / 1.5))}><Minus className="h-5 w-5" /></button>
         <button type="button" aria-label="Zoom in" disabled={zoom >= 5} className="cursor-pointer border-l border-[#E4DEC9] p-2.5 hover:bg-[#F2ECE0] disabled:opacity-40" onClick={() => setZoom((z) => Math.min(5.1, z * 1.5))}><Plus className="h-5 w-5" /></button>

@@ -18,6 +18,7 @@ const Events = lazy(() => import('./pages/Events'));
 const Invitation = lazy(() => import('./pages/Invitation'));
 const Guests = lazy(() => import('./pages/Guests'));
 const AboutGuests = lazy(() => import('./pages/AboutGuests'));
+const SeatingOverview = lazy(() => import('./pages/SeatingOverview'));
 const Seating = lazy(() => import('./pages/Seating'));
 const Plan = lazy(() => import('./pages/Plan'));
 const Parking = lazy(() => import('./pages/Parking'));
@@ -85,6 +86,7 @@ export default function App() {
                     <Route path="events" element={<Events />} />
                     <Route path="guests" element={<Guests />} />
                     <Route path="guests/about" element={<AboutGuests />} />
+                    <Route path="seating" element={<SeatingOverview />} />
                     <Route path="events/:eventId/seating" element={<Seating />} />
                     <Route path="settings" element={<Settings />} />
                   </Route>

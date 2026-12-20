@@ -522,11 +522,11 @@ GUIDES: Dict[str, Tuple[str, str, str, str]] = {
     ),
     "couple_login": (
         "How does the couple sign in?",
-        "To make a login for the couple:\n1. Open Settings.\n2. Write a username under “Login for the couple” and choose “Create login”.\n3. Give them the passcode. It is shown only once.\nThey can look, but not change anything.",
+        "To make a login for the couple:\n1. Open Settings.\n2. Write a username under “Privacy & couple access” and choose “Create login”.\n3. Give them the passcode. It is shown only once.\nThey can look, but not change anything.",
         "{o}", "Open Settings",
     ),
-    "settings": ("How do I change the wedding details?", "Open Settings to change the names, the dates, the guest groups, and how you know who is coming.", "{o}", "Open Settings"),
-    "delete_wedding": ("How do I delete a wedding?", "Open the wedding, then Settings, and choose “Delete wedding” at the bottom. Everything in it is removed, and this cannot be undone.", "{o}", "Open Settings"),
+    "settings": ("How do I change the wedding settings?", "Open Settings to manage account preferences, notifications, privacy, and couple access.", "{o}", "Open Settings"),
+    "delete_wedding": ("How do I delete a wedding?", "Open the wedding, then Settings, and choose “Delete workspace” at the bottom. Everything in it is removed, and this cannot be undone.", "{o}", "Open Settings"),
     "add_wedding": (
         "How do I add a wedding?",
         "To add a wedding:\n1. Open “All weddings” and choose “Add a wedding”.\n2. Write the couple's names and the dates.\n3. Say how you know who is coming: “Ask guests with a QR code” or “I have my own list”.\n4. Choose “Add wedding”.",
@@ -573,7 +573,7 @@ PAGES: List[Tuple[str, str, List[str]]] = [
     (r"/seating", "This is Seating, for one event at a time.\n1. “Change the room” adds tables, the stage, the entrance and restrooms.\n2. “Check or change the rules” is for people who must sit together or apart.\n3. “Make the seating plan” gives everyone a seat.\n4. Tap a person to see why they sit there, or to move them.\n5. “Publish” shows the plan to the couple.", ["add_table", "make_plan", "publish"]),
     (r"/parking", "This is Parking. It compares the vehicles we expect with the spaces at the venue.\n• We count them from the replies. You can add your own estimate.\n• “Change the venue or its spaces” is for the numbers of the venue.", ["parking", "parking_spaces"]),
     (r"/plan", "This is the finished plan, table by table. “Print” makes a paper copy, and “Download for Excel” makes a file.", ["print"]),
-    (r"/settings", "This is Settings. You can change the names, the dates and the guest groups, and make a login for the couple. “Delete wedding” is at the bottom.", ["settings", "couple_login"]),
+    (r"/settings", "This is Settings. Manage your account preferences, notifications, privacy, and couple access. “Delete workspace” is at the bottom.", ["settings", "couple_login"]),
 ]
 COUPLE_CAN_ASK = ("coming", "ages", "food", "events", "parking")
 
@@ -624,7 +624,7 @@ def _guide_reply(key: str, w: Optional[Wed], q: Question, home_link: str = "/app
     if w.is_couple and key not in FOR_COUPLE:
         return Reply(key, "Your organizer looks after this for you. Here you can share the invitation, see who is coming, and see the seating plan once it is published.", [], [LOOKUPS[k] for k in COUPLE_CAN_ASK[:3]])
     if key == "invite" and w.wedding.guestSource == "list":
-        return Reply(key, "You chose “I have my own list” for this wedding, so guests are not asked to reply. You can change this in Settings, under “How do you know who is coming?”.", [] if w.is_couple else [_link("Open Settings", w.to("{o}"))], [])
+        return Reply(key, "You chose “I have my own list” for this wedding, so guests are not asked to reply.", [] if w.is_couple else [_link("Open Settings", w.to("{o}"))], [])
     if key == "add_guest" and w.wedding.guestSource == "ask":
         text += "\nFamilies can also add themselves with your QR code, under Invitation."
     event = q.events[0] if q.events else None

@@ -4,8 +4,8 @@ import type { ComfortType, Guest, Room, RoomObject } from '../types';
 import { Button, Card, Check, Input, Select } from './kit';
 
 /** Everything for changing the room itself: add, name, size, turn and remove pieces, and mark chairs. */
-export default function RoomTools({ room, guests, pieceId, seatId, onPick, onChange, onNewStyle }: {
-  room: Room; guests: Map<string, Guest>; pieceId: string | null; seatId: string | null; onPick: (id: string | null) => void; onChange: (room: Room) => void; onNewStyle: () => void;
+export default function RoomTools({ room, guests, pieceId, seatId, onPick, onChange, onDelete, onNewStyle }: {
+  room: Room; guests: Map<string, Guest>; pieceId: string | null; seatId: string | null; onPick: (id: string | null) => void; onChange: (room: Room) => void; onDelete: (id: string) => void; onNewStyle: () => void;
 }) {
   const piece = room.objects.find((o) => o.objectId === pieceId);
   const seat = piece?.seats.find((s) => s.seatId === seatId);
@@ -49,7 +49,7 @@ export default function RoomTools({ room, guests, pieceId, seatId, onPick, onCha
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="secondary" onClick={() => edit(turned(piece, 45))}><RotateCw className="h-4 w-4" aria-hidden />Turn</Button>
               <Button size="sm" variant="secondary" onClick={() => copy(piece)}><Copy className="h-4 w-4" aria-hidden />Copy</Button>
-              <Button size="sm" variant="danger" onClick={() => { withPieces(room.objects.filter((o) => o !== piece)); onPick(null); }}><Trash2 className="h-4 w-4" aria-hidden />Remove</Button>
+              <Button size="sm" variant="danger" onClick={() => onDelete(piece.objectId)}><Trash2 className="h-4 w-4" aria-hidden />Remove</Button>
             </div>
             {seat ? (
               <div className="border-t border-[#EFE9DB] pt-3">

@@ -74,6 +74,13 @@ def describe(p: Problem, chairs: Dict[str, str], layout: Layout, event: Event, e
         f"{p.guests[gid].name}: {f.text}" for gid in [*sorted(changed), *fresh] for f in room.findings(p.guests[gid])  # type: ignore[union-attr]
         if not f.ok and f.rule in (RULES if gid in changed else (7, 8, 10, 11, 12, 19))  # for newcomers, only being apart from their people or from a restroom they need
     ]
+    for g in p.guests.values():
+        for cc in g.customConstraints:
+            if not cc.resolved:
+                still_open.append(f"{g.name} custom constraint needs organiser review: “{cc.text}”")
+    for cr in event.customRules:
+        if cr.enabled and cr.action == "custom":
+            still_open.append(f"Custom rule “{cr.name}” requires organiser review: {cr.description}")
 
     left_out = [g for g in p.guests.values() if g.guestId not in table_of]
     problems: List[PlanProblem] = []

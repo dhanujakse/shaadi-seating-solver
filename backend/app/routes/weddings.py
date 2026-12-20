@@ -149,6 +149,40 @@ def status_of(wedding: Wedding, event: Event, room: Layout, guests: List[Guest],
     labels = {o.objectId for o in tables_of(room)}
     if any(r.tableId and r.tableId not in labels for r in event.rules):
         status.warnings.append("One of your own rules is about a table that is no longer in the room. Please choose another table for it under “Your seating rules”.")
+    attending = guests_to_seat(guests, event)
+    unresolved_custom = [(g.name, cc.text) for g in attending for cc in g.customConstraints if not cc.resolved]
+    if unresolved_custom:
+        preview = "; ".join(f"{name}: “{txt}”" for name, txt in unresolved_custom[:3])
+        extra = f" (+{len(unresolved_custom) - 3} more)" if len(unresolved_custom) > 3 else ""
+        status.warnings.append(f"Custom guest constraint(s) requiring review: {preview}{extra}.")
+    unparsed_rules = [cr.name for cr in event.customRules if cr.enabled and cr.action == "custom"]
+    if unparsed_rules:
+        status.warnings.append(f"Custom rule(s) requiring organiser attention: {', '.join(unparsed_rules[:3])}.")
+
+    # Persistent reminder when an existing arrangement may no longer match new guests/constraints/rules
+    has_existing = bool(room.assignments) or bool(event.arrangedAt)
+    latest_ts = max(
+        [
+            event.rulesAt,
+            *(g.changedAt for g in guests if g.changedAt and (g.guestId in room.assignments or status_for(g, event.eventId) != "declined")),
+            *(g.createdAt for g in attending if g.guestId not in room.assignments),
+        ],
+        default="",
+    )
+    needs_review = has_existing and (bool(changes) or (bool(latest_ts) and latest_ts > event.arrangedAt))
+    if needs_review:
+        status.unappliedCount = max(len(changes), 1 if (latest_ts > event.arrangedAt) else 0)
+        if event.reminderDeletedAt and event.reminderDeletedAt >= latest_ts:
+            status.reminderState = "deleted"
+        elif event.reminderDismissedAt and event.reminderDismissedAt >= latest_ts:
+            status.reminderState = "ignored"
+            status.reminderMessage = "Existing seating arrangement kept. Some updated guest constraints or rules remain unapplied."
+        else:
+            status.reminderState = "required"
+            status.reminderMessage = (
+                "New guest constraints or rules have been added. Your current seating arrangement has been preserved, "
+                "but it may not satisfy all the latest preferences. Review and rearrange seating to apply the updated rules."
+            )
     if event.publishedVersion:
         sheet, now = repo.latest_published(event.eventId), plan_sheet(wedding, event, room, guests, venue)
         status.changedSincePublish = bool(sheet) and (len(room.assignments) != status.toSeat or any((sheet.get(k) or None) != (now[k] or None) for k in now))  # type: ignore[union-attr]
@@ -237,11 +271,33 @@ def list_events(wedding: Wedding = Depends(our_wedding)) -> List[Event]:
     return repo.list_events(wedding.weddingId)
 
 
+def _norm_event_name(name: str) -> str:
+    return " ".join(name.strip().lower().split())
+
+
 @router.post("/weddings/{wedding_id}/events", status_code=201)
 def create_event(body: EventCreate, wedding: Wedding = Depends(my_wedding)) -> Event:
     _check_venue(wedding.weddingId, body.venueId)
+    if not body.allowDuplicate:
+        wanted_name = _norm_event_name(body.name)
+        for existing in repo.list_events(wedding.weddingId):
+            same_name = _norm_event_name(existing.name) == wanted_name
+            same_date = existing.date == body.date
+            times_overlap = existing.startTime < body.endTime and body.startTime < existing.endTime
+            same_start = existing.startTime == body.startTime
+            if same_name and same_date and (times_overlap or same_start):
+                venue = repo.get_venue(existing.venueId) if existing.venueId else None
+                same_venue = bool(body.venueId and existing.venueId == body.venueId)
+                where = f" at {venue.name}" if venue else ""
+                reason = " (same venue and time)" if same_venue else ""
+                raise stop(
+                    409,
+                    f"An event with similar details already exists: {existing.name} on {existing.date} ({existing.startTime}–{existing.endTime}){where}{reason}.",
+                    "DUPLICATE_EVENT",
+                )
     now = ids.now_iso()
-    event = Event(**body.model_dump(), eventId=ids.new_id(wedding.weddingId, "e"), weddingId=wedding.weddingId, createdAt=now, updatedAt=now)
+    data = body.model_dump(exclude={"allowDuplicate"})
+    event = Event(**data, eventId=ids.new_id(wedding.weddingId, "e"), weddingId=wedding.weddingId, createdAt=now, updatedAt=now)
     repo.create_layout(empty_room(event))
     return repo.save_event(event)
 

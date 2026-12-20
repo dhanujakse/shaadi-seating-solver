@@ -87,6 +87,7 @@ class EventCreate(BaseModel):
     expectedAttendance: int = Field(default=100, ge=0, le=5000)
     rsvpEnabled: bool = True
     seatUnconfirmed: bool = False  # also give chairs to guests who have not replied
+    allowDuplicate: bool = False
 
 
 class EventUpdate(BaseModel):
@@ -119,6 +120,30 @@ class Priorities(BaseModel):
     shortWalk: Level = "normal"  # seniors: near the entrance or stage, and away from the rush
     hostsNearStage: Level = "normal"
     keepSeats: Level = "normal"
+    # Global organiser preference toggles
+    prioritiseVip: bool = True
+    wheelchairAtOrganizerLocations: bool = True
+    prioritiseElderlyComfort: bool = True
+    elderlyWarmAreas: bool = True
+    respectExplicitFamilyGroups: bool = True
+    accessibleNearFacilities: bool = True
+    reserveDesignatedAreas: bool = True
+    respectCapacity: bool = True
+    avoidRestrictedAreas: bool = True
+
+
+class CustomOrganiserRule(BaseModel):
+    """Organiser-defined wedding-specific seating rule."""
+
+    ruleId: Short
+    name: Short
+    description: Annotated[str, Field(min_length=1, max_length=300)]
+    targetType: Literal["guest", "group", "family", "vip", "elderly"] = "group"
+    targetValue: Annotated[str, Field(max_length=120)] = ""
+    action: Literal["near_stage", "near_entrance", "near_restroom", "reserve_table", "apart_from_guest", "avoid_area", "custom"] = "custom"
+    actionTargetId: Optional[Short] = None
+    priority: Literal["must", "high", "normal", "low"] = "normal"
+    enabled: bool = True
 
 
 class RuleSide(BaseModel):
@@ -168,6 +193,11 @@ class EventRules(BaseModel):
 
     priorities: Priorities = Field(default_factory=Priorities)
     rules: List[SeatRule] = Field(default_factory=list, max_length=30)
+    customRules: List[CustomOrganiserRule] = Field(default_factory=list, max_length=30)
+
+
+class ReminderActionRequest(BaseModel):
+    action: Literal["dismiss", "delete"]
 
 
 class Event(EventCreate):
@@ -179,8 +209,11 @@ class Event(EventCreate):
     arrangedAt: str = ""  # when seats were last planned; guests changed after this may need another chair
     priorities: Priorities = Field(default_factory=Priorities)  # as the organizer last chose them
     rules: List[SeatRule] = Field(default_factory=list)  # the organizer's own, on top of the standard ones
+    customRules: List[CustomOrganiserRule] = Field(default_factory=list)
     rulesAt: str = ""  # when those last changed, so people already seated may need another chair
     rulesCheckedAt: str = ""  # when the organizer last looked through the rules
+    reminderDismissedAt: str = ""
+    reminderDeletedAt: str = ""
     createdAt: str
     updatedAt: str
 
@@ -194,6 +227,14 @@ class ComfortPreferences(BaseModel):
     preferNearRestroom: bool = False
     preferNearEntrance: bool = False
     preferNearStage: bool = False
+
+
+class CustomConstraint(BaseModel):
+    """Guest-level custom constraint added by the organiser."""
+
+    constraintId: Short
+    text: Annotated[str, Field(min_length=2, max_length=200)]
+    resolved: bool = False
 
 
 class GuestCreate(BaseModel):
@@ -211,6 +252,7 @@ class GuestCreate(BaseModel):
     comfortPreferences: ComfortPreferences = Field(default_factory=ComfortPreferences)
     incompatibleGuestIds: List[str] = Field(default_factory=list, max_length=50)
     preferredCompanionIds: List[str] = Field(default_factory=list, max_length=50)
+    customConstraints: List[CustomConstraint] = Field(default_factory=list, max_length=20)
 
     _name = field_validator("name")(_clean_name)
 
@@ -248,6 +290,7 @@ class GuestUpdate(BaseModel):
     comfortPreferences: Optional[ComfortPreferences] = None
     incompatibleGuestIds: Optional[List[str]] = None
     preferredCompanionIds: Optional[List[str]] = None
+    customConstraints: Optional[List[CustomConstraint]] = None
 
 
 class GuestDetails(BaseModel):
@@ -569,6 +612,7 @@ class OptimizationRequest(BaseModel):
     preserveExisting: bool = True
     maxTimeSeconds: float = Field(default=6.0, ge=1.0, le=30.0)
     priorities: Optional[Priorities] = None  # empty means: as chosen last time
+    previewOnly: bool = False  # True computes a proposed arrangement without modifying saved assignments
 
 
 class OptimizationAssignment(BaseModel):
@@ -690,6 +734,9 @@ class PlanStatus(BaseModel):
     changes: List[SeatChange] = Field(default_factory=list)  # the first few; changeCount has them all
     changeCount: int = 0
     warnings: List[str] = Field(default_factory=list)  # worth knowing, but they do not stop the plan
+    reminderState: Literal["none", "required", "ignored", "deleted"] = "none"
+    reminderMessage: Optional[str] = None
+    unappliedCount: int = 0
 
 
 # ── Accounts ──────────────────────────────────────────────────────────────────

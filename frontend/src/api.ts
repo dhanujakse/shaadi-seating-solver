@@ -2,7 +2,7 @@
 import type {
   Answer, AuthUser, SignInWays, EventItem, FamilyReply, Guest, Job, Overview, ParkingAnalysis, ParkingConfig, Party, PlanResult, PlanSheet, PlanStatus, Priorities,
   PublicEvent, PublicWedding, Receipt, Room, RoomObject, RoomVersion, Session, TemplateType, Venue, Wedding, Conflict, VehicleMode, RuleResult, WhyHere,
-  CheckedList, GuestDetails, SeatRule, TwicePair, AssistantLanguage, AssistantMessage, AssistantPendingAction, AssistantStatus, AssistantWelcome,
+  CheckedList, CustomOrganiserRule, GuestDetails, SeatRule, TwicePair, AssistantLanguage, AssistantMessage, AssistantPendingAction, AssistantStatus, AssistantWelcome,
 } from './types';
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? '';
@@ -112,7 +112,7 @@ export const api = {
   createCoupleLogin: (id: string, username: string) => call<{ username: string; passcode: string }>('POST', `${w(id)}/couple-login`, { username }),
 
   // Events and venues
-  createEvent: (id: string, data: Changes<EventItem>) => call<EventItem>('POST', `${w(id)}/events`, data),
+  createEvent: (id: string, data: Changes<EventItem> & { allowDuplicate?: boolean }) => call<EventItem>('POST', `${w(id)}/events`, data),
   updateEvent: (id: string, data: Changes<EventItem>) => call<EventItem>('PATCH', e(id), data),
   duplicateEvent: (id: string, newName: string) => call<EventItem>('POST', `${e(id)}/duplicate`, { newName }),
   deleteEvent: (id: string) => call('DELETE', e(id)),
@@ -147,7 +147,10 @@ export const api = {
   changeInvitation: (id: string, action: 'open' | 'close' | 'replace') => call<{ token: string; open: boolean }>('POST', `${w(id)}/invitation/${action}`),
 
   // Seating
-  saveRules: (id: string, priorities: Priorities, rules: SeatRule[]) => call<EventItem>('PUT', `${e(id)}/rules`, { priorities, rules }),
+  saveRules: (id: string, priorities: Priorities, rules: SeatRule[], customRules: CustomOrganiserRule[] = []) =>
+    call<EventItem>('PUT', `${e(id)}/rules`, { priorities, rules, customRules }),
+  updateReminder: (id: string, action: 'dismiss' | 'delete') =>
+    call<PlanStatus>('POST', `${e(id)}/reminder`, { action }),
   room: (id: string) => call<Room>('GET', `${e(id)}/layout`),
   saveRoom: (id: string, data: { objects?: RoomObject[]; assignments?: Record<string, string>; baseVersion: number }) => call<Room>('PUT', `${e(id)}/layout`, data),
   applyTemplate: (id: string, template: TemplateType, guestCountHint: number, seatsPerTable: number) =>
@@ -165,8 +168,8 @@ export const api = {
   planSheet: (id: string, published: boolean) => call<PlanSheet>('GET', `${e(id)}/plan?published=${published}`),
 
   /** Starts the planner, then asks for progress until it is finished. Without priorities, the ones chosen last time count. */
-  async makePlan(id: string, preserveExisting: boolean, priorities: Priorities | undefined, onStep: (step: string) => void): Promise<PlanResult> {
-    let job = await call<Job>('POST', `${e(id)}/optimize`, { preserveExisting, priorities });
+  async makePlan(id: string, preserveExisting: boolean, priorities: Priorities | undefined, onStep: (step: string) => void, previewOnly = false): Promise<PlanResult> {
+    let job = await call<Job>('POST', `${e(id)}/optimize`, { preserveExisting, priorities, previewOnly });
     while (job.status === 'QUEUED' || job.status === 'RUNNING') {
       onStep(job.step);
       await new Promise((done) => setTimeout(done, 700));
