@@ -166,13 +166,14 @@ def test_names_are_compared_the_way_people_write_them():
 def test_a_reply_from_someone_on_the_list_becomes_one_person(asha):
     wid, _, eid = new_wedding(asha)
     asha.ok("POST", f"/api/events/{eid}/layout/apply-template", json={"template": "round_table", "guestCountHint": 30})
-    add(asha, wid, [{"name": n, "familyGroupName": "Iyer"} for n in ("Meera", "Arjun", "Diya")] + [{"name": "Ravi", "familyGroupName": "Nair"}], attendingStatus="expected")
+    add(asha, wid, [{"name": n, "familyGroupName": "Iyer"} for n in ("Meera", "Arjun", "Diya")] + [{"name": "Ravi", "familyGroupName": "Nair"}], attendingStatus="expected", keepFamilies=True)
     old = names(asha, wid)
+    assert old["Meera"]["familyGroupId"] == old["Diya"]["familyGroupId"] and old["Ravi"]["familyGroupId"] is None
     asha.ok("PATCH", f"/api/guests/{old['Ravi']['guestId']}", json={"incompatibleGuestIds": [old["Meera"]["guestId"]]})
     asha.ok("PATCH", f"/api/weddings/{wid}/guests", json={"updates": [{"guestId": old["Meera"]["guestId"], "category": "Friends", "preferNearStage": True}]})
     room = asha.ok("GET", f"/api/events/{eid}/layout")
     seats = [s["seatId"] for o in room["objects"] for s in o["seats"]]
-    asha.ok("PUT", f"/api/events/{eid}/rules", json={"rules": [{"ruleId": "r1", "kind": "near", "who": {"kind": "family", "value": "Iyer"}, "place": "stage"}]})
+    asha.ok("PUT", f"/api/events/{eid}/rules", json={"rules": [{"ruleId": "r1", "kind": "near", "who": {"kind": "family", "value": old["Meera"]["familyGroupId"]}, "place": "stage"}]})
     asha.ok("PUT", f"/api/events/{eid}/layout", json={"assignments": {seats[0]: old["Meera"]["guestId"]}})
 
     token = asha.ok("GET", f"/api/weddings/{wid}/invitation")["token"]
@@ -212,7 +213,7 @@ def test_an_organizer_with_a_list_gets_other_steps(asha):
     assert [s["key"] for s in home()["steps"]] == ["event", "venue", "tables", "guests", "about", "plan", "publish"]
     asha.ok("PATCH", f"/api/weddings/{wid}", json={"guestSource": "list"})
     assert [s["key"] for s in home()["steps"]] == ["event", "venue", "guests", "about", "tables", "rules", "plan", "publish"]
-    add(asha, wid, [{"name": "Meera", "familyGroupName": "Iyer"}, {"name": "Arjun", "familyGroupName": "Iyer"}, {"name": "Ravi"}])
+    add(asha, wid, [{"name": "Meera", "familyGroupName": "Iyer"}, {"name": "Arjun", "familyGroupName": "Iyer"}, {"name": "Ravi"}], keepFamilies=True)
     assert home()["untoldFamilies"] == 2
     meera = names(asha, wid)["Meera"]["guestId"]
     asha.ok("PATCH", f"/api/weddings/{wid}/guests", json={"updates": [{"guestId": meera, "isCloseFamily": True}, {"guestId": names(asha, wid)["Ravi"]["guestId"], "category": "VIP"}]})
@@ -234,7 +235,7 @@ def test_the_head_count_for_the_caterer(asha):
 def test_own_rules_are_checked_saved_and_followed(asha):
     wid, _, eid = new_wedding(asha)
     asha.ok("POST", f"/api/events/{eid}/layout/apply-template", json={"template": "round_table", "guestCountHint": 40})
-    add(asha, wid, [{"name": f"Bride {i}", "familyGroupName": f"B{i // 4}"} for i in range(12)] + [{"name": f"Groom {i}", "familyGroupName": f"G{i // 4}"} for i in range(12)])
+    add(asha, wid, [{"name": f"Bride {i}", "familyGroupName": f"B{i // 4}"} for i in range(12)] + [{"name": f"Groom {i}", "familyGroupName": f"G{i // 4}"} for i in range(12)], keepFamilies=True)
     people = names(asha, wid)
     asha.ok("PATCH", f"/api/weddings/{wid}/guests", json={"updates": [{"guestId": g["guestId"], "category": "Bride's side" if n.startswith("B") else "Groom's side"} for n, g in people.items()]})
     group = lambda v: {"kind": "group", "value": v}  # noqa: E731
@@ -255,7 +256,7 @@ def test_own_rules_are_checked_saved_and_followed(asha):
     assert asha.ok("GET", f"/api/events/{eid}/plan-status")["changes"] == []
 
     table = next(o for o in asha.ok("GET", f"/api/events/{eid}/layout")["objects"] if o["seats"])
-    save(kind="table", who={"kind": "family", "value": "B0"}, tableId=table["objectId"])
+    save(kind="table", who={"kind": "family", "value": people["Bride 0"]["familyGroupId"]}, tableId=table["objectId"])
     result = plan(asha, eid)["result"]
     assert {a["guestName"] for a in result["assignments"] if a["objectId"] == table["objectId"]} == {f"Bride {i}" for i in range(4)}
     asha.ok("POST", f"/api/events/{eid}/layout/apply-template", json={"template": "long_table", "guestCountHint": 40})

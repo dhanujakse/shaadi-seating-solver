@@ -4,6 +4,8 @@ import { Accessibility, ArrowLeft, ArrowRightLeft, Box, Check as Tick, Eye, Foot
 import { api, ApiError } from '../api';
 import { EventTabs, useEventRow, useWorkspace } from '../components/AppShell';
 import Character from '../components/Character';
+import PlanReport from '../components/PlanReport';
+import Requirements from '../components/Requirements';
 import RoomMap from '../components/RoomMap';
 import RoomTools from '../components/RoomTools';
 import SeatingRules, { OwnRules } from '../components/SeatingRules';
@@ -319,8 +321,9 @@ function EventSeating({ row }: { row: EventRow }) {
   const refresh = useCallback(() => { void api.planStatus(id).then(setStatus).catch(() => {}); void reload(); }, [id, reload]);
   const { room, adopt, change, undo, redo, undoAll, forget, remember, flush, discardPending, saving, hasPending } = useRoom(id, refresh);
   const { data: guestList, error, reload: again } = useLoad(async () => {
-    const [r, g, s] = await Promise.all([api.room(id), api.guests(overview.wedding.weddingId), api.planStatus(id)]);
+    const [r, g, s, p] = await Promise.all([api.room(id), api.guests(overview.wedding.weddingId), api.planStatus(id), api.proposal(id)]);
     adopt(r);
+    setProposed(p);
     setStatus(s);
     return g;
   }, [id]);
@@ -345,6 +348,7 @@ function EventSeating({ row }: { row: EventRow }) {
   const [keepForAll, setKeepForAll] = useState(event.seatUnconfirmed);
   const [reviewChangesOpen, setReviewChangesOpen] = useState(false);
   const [proposed, setProposed] = useState<PlanResult | null>(null);
+  const [showProposal, setShowProposal] = useState(false); // a proposal waits on the server, so it is still there tomorrow
   const [proposalApplying, setProposalApplying] = useState(false);
 
   useEffect(() => { if (row.plan) setStatus(row.plan); }, [row.plan]); // a reply may have come in meanwhile
@@ -400,8 +404,8 @@ function EventSeating({ row }: { row: EventRow }) {
     if (who && show) setFocus((f) => ({ who: new Set(guestList.filter((g) => familyOf(g) === familyOf(who) && seatOf.has(g.guestId)).map((g) => g.guestId)), n: (f?.n ?? 0) + 1 }));
   };
 
-  const makePlan = (everyone = fresh, preview = seatOf.size > 0) => {
-    if (tables.length > 0 && needsWheelchairInput) {
+  const makePlan = (everyone = fresh, preview = seatOf.size > 0, chairsConfirmed = false) => {
+    if (tables.length > 0 && needsWheelchairInput && !chairsConfirmed) {
       setPendingPlanAfterWheelchair(everyone);
       setWheelchairOpen(true);
       say('Please confirm where wheelchair-accessible seating should be placed first.', 'bad');
@@ -420,6 +424,7 @@ function EventSeating({ row }: { row: EventRow }) {
             return false;
           }
           setProposed(r);
+          setShowProposal(true);
           return true;
         }
         setResult(r);
@@ -442,17 +447,13 @@ function EventSeating({ row }: { row: EventRow }) {
   };
 
   const applyProposed = async () => {
-    if (!proposed?.assignments) return;
+    if (!proposed) return;
     setProposalApplying(true);
     try {
-      const nextAssignments: Record<string, string> = {};
-      for (const a of proposed.assignments) {
-        nextAssignments[a.seatId] = a.guestId;
-      }
-      change({ ...room, assignments: nextAssignments });
-      await flush();
-      await api.keepSeats(id);
-      remember();
+      await flush(); // a change that was still being saved makes the proposal out of date, and the server says so
+      const next = await api.applyProposal(id, proposed.resultId);
+      remember(); // so that Undo brings the old seats back
+      adopt(next);
       pick(null);
       setResult(proposed);
       setProposed(null);
@@ -462,10 +463,12 @@ function EventSeating({ row }: { row: EventRow }) {
       say(`Applied updated seating arrangement (${count(proposed.assignedCount, 'guest')} seated).`);
     } catch (err) {
       say(messageOf(err), 'bad');
+      if (err instanceof ApiError && err.code === 'STALE') setShowProposal(false);
     } finally {
       setProposalApplying(false);
     }
   };
+  const keepCurrent = () => run('keep', async () => { await api.dismissProposal(id); setProposed(null); setShowProposal(false); }, 'Your seats stay as they are.');
 
   const handleReminder = async (action: 'dismiss' | 'delete') => {
     if (action === 'delete') {
@@ -697,6 +700,12 @@ function EventSeating({ row }: { row: EventRow }) {
             {count(wheelchairGuests.length, 'guest requires', 'guests require')} wheelchair-accessible seating ({wheelchairGuests.map((g) => g.name).slice(0, 4).join(', ')}{wheelchairGuests.length > 4 ? '…' : ''}). Select where wheelchair-accessible seats should be placed — never assigned automatically.
           </Notice>
         )}
+        {!planning && proposed && !showProposal && (
+          <Notice tone="info" title="A new seating plan waits for your answer" action={<Button size="sm" onClick={() => setShowProposal(true)}>Look at it</Button>}>Your seats have not changed.</Notice>
+        )}
+        {!planning && status.needsCorrection && seatOf.size > 0 && (
+          <Notice tone="bad" title="These seats need a correction">They are kept as they were, but they break something that must be kept. Rearrange the seating, or move the guests yourself.</Notice>
+        )}
         {!planning && status.reminderState === 'required' && seatOf.size > 0 && (
           <div role="status" className="rounded-2xl border-2 border-[#C6A66A] bg-[#FBF7EC] p-4 shadow-xs">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -844,7 +853,7 @@ function EventSeating({ row }: { row: EventRow }) {
           </Notice>
         )}
         {!planning && result && done && (
-          <Notice tone="good" title={result.status === 'OPTIMAL' ? 'Seating plan updated cleanly.' : 'Every rule is met. This is the best plan found.'}>
+          <Notice tone="good" title={result.report?.provenBest ? (result.report.seatsHeld ? 'The seating plan is ready. No better one exists without moving more people.' : 'The seating plan is ready. No better one exists.') : 'The seating plan is ready. It is the best one found in the time allowed.'}>
             <p className="text-sm">
               {count(result.assignedCount, 'guest')} seated
               {result.newlySeated.length > 0 ? ` · ${count(result.newlySeated.length, 'new assignment')}` : ''}
@@ -853,8 +862,7 @@ function EventSeating({ row }: { row: EventRow }) {
             </p>
             <details className="mt-1">
               <summary className="cursor-pointer underline underline-offset-4">See change summary{result.movedGuests.length > 0 ? ` (${result.movedGuests.length} moved)` : ''}</summary>
-              <ul className="mt-2 list-disc space-y-1 pl-5">{result.explanations.map((e) => <li key={e}>{e}</li>)}</ul>
-              {result.movedGuests.length > 0 && <ul className="mt-3 space-y-1">{result.movedGuests.map((m) => <li key={m.guestId}><strong>{m.name}</strong> moved from {m.fromTable} to {m.toTable}</li>)}</ul>}
+              <div className="mt-2">{result.report ? <PlanReport report={result.report} /> : <ul className="list-disc space-y-1 pl-5">{result.explanations.map((e) => <li key={e}>{e}</li>)}</ul>}</div>
             </details>
             {result.stillOpen.length > 0 && <><p className="mt-2 font-semibold">Not possible without moving other people:</p><ul>{result.stillOpen.map((s) => <li key={s}>{s}</li>)}</ul><Button size="sm" variant="secondary" className="mt-2" onClick={() => makePlan(true)}>Let everyone move</Button></>}
           </Notice>
@@ -947,7 +955,8 @@ function EventSeating({ row }: { row: EventRow }) {
               eventId={id} weddingId={overview.wedding.weddingId} all={guestList} waiting={waiting} seatOf={seatOf} selected={guest}
               tableOf={(g) => seats.get(seatOf.get(g) ?? '')?.table.label} onPick={(g) => pick(g, true)}
             />
-            {seatOf.size > 0 && <RuleCheck eventId={id} version={saving || planning ? -1 : room.version} onPick={(g) => pick(g, true)} />}
+            <Requirements eventId={id} version={`${room.version}-${guestList.length}-${event.rulesCheckedAt ?? ''}-${planning}`} onChanged={() => { void again(); refresh(); }} />
+            {seatOf.size > 0 && <RuleCheck eventId={id} wrong={!!status?.needsCorrection} version={saving || planning ? -1 : room.version} onPick={(g) => pick(g, true)} />}
             <Card>
               <h2 className="text-lg font-semibold">Your seating rules</h2>
               <p className="text-base text-[#4D5A52]">{event.rules?.length ? `${count(event.rules.length, 'rule')} of your own, on top of ours.` : 'See what we take care of, and add rules of your own.'}</p>
@@ -985,7 +994,7 @@ function EventSeating({ row }: { row: EventRow }) {
             say('Wheelchair seating locations confirmed.');
             if (planEveryone !== null) {
               if (overview.wedding.guestSource === 'list' && !event.rulesCheckedAt) setRulesFor('plan');
-              else void makePlan(planEveryone);
+              else void makePlan(planEveryone, undefined, true); // this page still holds the room from before the answer
             }
           });
         }}
@@ -1003,12 +1012,13 @@ function EventSeating({ row }: { row: EventRow }) {
         </div>
       </Modal>
       <ProposedArrangementModal
-        proposed={proposed}
+        proposed={showProposal ? proposed : null}
         currentRoom={room}
         guests={guests}
         seats={seats}
         applying={proposalApplying}
-        onCancel={() => setProposed(null)}
+        onClose={() => setShowProposal(false)}
+        onCancel={() => void keepCurrent()}
         onApply={() => void applyProposed()}
       />
     </>
@@ -1132,13 +1142,13 @@ function PersonCard({ eventId, person, family, host, version, guestsUrl, tables,
 }
 
 /** Every hall rule, how often it is met, and the people it is not met for. */
-function RuleCheck({ eventId, version, onPick }: { eventId: string; version: number; onPick: (guestId: string) => void }) {
+function RuleCheck({ eventId, wrong, version, onPick }: { eventId: string; wrong: boolean; version: number; onPick: (guestId: string) => void }) {
   const { data, error } = useLoad(async () => (version < 0 ? null : api.ruleCheck(eventId)), [eventId, version]);
   const missed = (data ?? []).reduce((n, r) => n + r.missed.length, 0);
   return (
     <Card>
       <details>
-        <summary className="cursor-pointer text-lg font-semibold">Check the seating rules<span className="block text-base font-normal text-[#4D5A52]" role="status">{error ?? (!data ? 'Checking…' : missed ? `${count(missed, 'thing')} could be better` : 'Every rule is met')}</span></summary>
+        <summary className="cursor-pointer text-lg font-semibold">Check the seating rules<span className="block text-base font-normal text-[#4D5A52]" role="status">{error ?? (!data ? 'Checking…' : missed ? `${count(missed, 'thing')} could be better` : wrong ? 'The general rules are met, but something that must be kept is not' : 'Every rule is met')}</span></summary>
         <ul className="mt-4 space-y-3">
           {data?.map((r) => (
             <li key={r.rule} className="flex gap-2 text-base">
@@ -1459,6 +1469,7 @@ function ProposedArrangementModal({
   guests,
   seats,
   applying,
+  onClose,
   onCancel,
   onApply,
 }: {
@@ -1467,11 +1478,12 @@ function ProposedArrangementModal({
   guests: Map<string, Guest>;
   seats: Map<string, { seat: Seat; table: RoomObject }>;
   applying: boolean;
+  onClose: () => void;
   onCancel: () => void;
   onApply: () => void;
 }) {
   if (!proposed) {
-    return <Modal open={false} onClose={onCancel} title="" wide>{null}</Modal>;
+    return <Modal open={false} onClose={onClose} title="" wide>{null}</Modal>;
   }
   const currentSeatByGuest = new Map<string, string>();
   for (const [seatId, guestId] of Object.entries(currentRoom.assignments)) {
@@ -1493,10 +1505,11 @@ function ProposedArrangementModal({
   }
   const unassigned = proposed.unassignedGuests ?? [];
   const partialOrConflict = proposed.status === 'INFEASIBLE' || unassigned.length > 0 || proposed.stillOpen.length > 0 || proposed.problems.length > 0;
-  const canApply = proposedAssignments.length > 0;
+  const canApply = proposedAssignments.length > 0 && (proposed.status === 'OPTIMAL' || proposed.status === 'FEASIBLE');
+  const why = new Map((proposed.report?.moves ?? []).map((m) => [m.name + m.toTable, m.reason]));
 
   return (
-    <Modal open={true} onClose={onCancel} title="Review proposed seating arrangement" wide>
+    <Modal open={true} onClose={onClose} title="Review proposed seating arrangement" wide>
       <div className="space-y-4 text-sm text-[#36463D]">
         <Notice tone={partialOrConflict ? 'wait' : 'good'}>
           {partialOrConflict
@@ -1525,7 +1538,7 @@ function ProposedArrangementModal({
             <ul className="mt-1.5 max-h-36 space-y-1 overflow-y-auto rounded-xl border border-[#E4DEC9] bg-white p-2.5">
               {movedEntries.slice(0, 20).map((m) => (
                 <li key={`${m.guestName}-${m.toTable}`}>
-                  <strong>{m.guestName}</strong>: {m.fromTable} &rarr; {m.toTable}
+                  {why.get(m.guestName + m.toTable) ?? <><strong>{m.guestName}</strong>: {m.fromTable} &rarr; {m.toTable}</>}
                 </li>
               ))}
               {movedEntries.length > 20 && <li className="text-[#5C6860]">and {movedEntries.length - 20} more…</li>}
@@ -1546,6 +1559,8 @@ function ProposedArrangementModal({
             </ul>
           </div>
         )}
+
+        {proposed.report && <div className="rounded-xl border border-[#E4DEC9] bg-white p-3"><PlanReport report={{ ...proposed.report, moves: [] }} /></div>}
 
         {(proposed.stillOpen.length > 0 || proposed.problems.length > 0 || unassigned.length > 0) && (
           <div className="rounded-xl border border-[#E3CE9E] bg-[#FFFDF7] p-3">

@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import ValidationError
 
-from .. import ids, same, workflow
+from .. import ids, registry, same, workflow
 from ..access import friendly, merged, stop
 from ..models import (
     CLOSE_FAMILY,
@@ -930,6 +930,13 @@ def apply_pending_action(
     if user.role != "organizer":
         raise stop(403, "Only the wedding organizer can confirm changes.", "ORGANIZER_ONLY")
 
+    try:
+        return _do_action(action, wedding, user)
+    finally:
+        registry.refresh(wedding.weddingId)
+
+
+def _do_action(action: AssistantPendingAction, wedding: Wedding, user: User) -> Dict[str, Any]:
     wid = wedding.weddingId
     p = action.payload
 

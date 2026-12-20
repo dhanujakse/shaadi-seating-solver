@@ -370,7 +370,7 @@ def _guide(has: Set[str], q: Question, someone: bool) -> str:
 GUIDES: Dict[str, Tuple[str, str, str, str]] = {
     "add_guest": (
         "How do I add a guest?",
-        "To add one guest:\n1. Open Guests and choose “Add a guest”.\n2. Write the name and the family name. People with the same family name sit together.\n3. Choose the age, and whether they are coming.\n4. Choose “Add guest”.",
+        "To add one guest:\n1. Open Guests and choose “Add a guest”.\n2. Write the name. To seat a family together, tick “Prefer to sit together with selected family members” and choose them. The same family name alone does not group anybody.\n3. Choose the age, and whether they are coming.\n4. Choose “Add guest”.",
         "{g}?add=one", "Add a guest now",
     ),
     "upload_list": (
@@ -410,7 +410,7 @@ GUIDES: Dict[str, Tuple[str, str, str, str]] = {
     ),
     "sit_together": (
         "How do I seat two guests together?",
-        "Families sit together without asking. For others:\n• Friends: open Guests, choose “Change” next to one of them, and add the other under “Would like to sit with”.\n• Two families: open Seating, choose “Check or change the rules”, then “Add a rule” and “Share a table”.",
+        "A family that answers one invitation together is seated together. For others:\n• A family you add yourself: open Guests, choose “Change” next to one of them, tick “Prefer to sit together with selected family members”, and choose the rest.\n• Friends: open Guests, choose “Change” next to one of them, and add the other under “Would like to sit with”.\n• Two families: open Seating, choose “Check or change the rules”, then “Add a rule” and “Share a table”.",
         "{g}", "Open Guests",
     ),
     "add_table": (
@@ -435,7 +435,7 @@ GUIDES: Dict[str, Tuple[str, str, str, str]] = {
     ),
     "make_plan": (
         "How do I make the seating plan?",
-        "To make the seating plan:\n1. Open Seating and make sure the room has enough chairs.\n2. Choose “Make the seating plan”. It takes a few seconds, and families stay together.\n3. Look at it, change what you like, then choose “Publish”.",
+        "To make the seating plan:\n1. Open Seating and make sure the room has enough chairs.\n2. Choose “Make the seating plan”. It takes a few seconds. What must be kept comes first, then high, medium and low wishes.\n3. If people have seats already, you see the new plan first. Nothing changes until you choose “Confirm & Apply Proposed Arrangement”.\n4. Change what you like, then choose “Publish”.",
         "{s}", "Open Seating",
     ),
     "rearrange": (
@@ -455,7 +455,7 @@ GUIDES: Dict[str, Tuple[str, str, str, str]] = {
     ),
     "rules": (
         "What are the seating rules?",
-        "These are always kept: one chair for each guest who is coming, no table gets too many people, wheelchair users get a wheelchair-friendly chair, and people who must not share a table never do.\nAs far as possible: families together, warm seats for seniors, and close family and VIP near the stage.\nOpen the rules to change how much each one matters, or to add your own.",
+        "These are always kept: one chair for each guest who is coming, no table gets too many people, wheelchair users get a wheelchair-friendly chair, and people who must not share a table never do.\nEverything else is a wish, and is tried in this order: high, then medium, then low. A low wish never wins over a higher one.\nOpen the rules to change how much each one matters, or to add your own. In Seating, “Everyone’s wishes and rules” shows all of them in one list.",
         "{s}?rules=1", "Open the rules",
     ),
     "own_rule": (

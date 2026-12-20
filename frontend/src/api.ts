@@ -1,8 +1,9 @@
 /** Every call to the server. A failed call always throws ApiError with a sentence fit to show. */
 import type {
-  Answer, AuthUser, SignInWays, EventItem, FamilyReply, Guest, Job, Overview, ParkingAnalysis, ParkingConfig, Party, PlanResult, PlanSheet, PlanStatus, Priorities,
-  PublicEvent, PublicWedding, Receipt, Room, RoomObject, RoomVersion, Session, TemplateType, Venue, Wedding, Conflict, VehicleMode, RuleResult, WhyHere,
-  CheckedList, CustomOrganiserRule, GuestDetails, SeatRule, TwicePair, AssistantLanguage, AssistantMessage, AssistantPendingAction, AssistantStatus, AssistantWelcome,
+  Answer, AssistantLanguage, AssistantMessage, AssistantPendingAction, AssistantStatus, AssistantWelcome, AuthUser, CheckedList, Conflict,
+  CustomOrganiserRule, EventItem, FamilyReply, Guest, GuestDetails, GuestWishes, Importance, Job, Overview, ParkingAnalysis, ParkingConfig, Party,
+  PlanResult, PlanSheet, PlanStatus, Priorities, PublicEvent, PublicWedding, Receipt, Requirement, RequirementList, Room, RoomObject, RoomVersion,
+  RuleResult, SeatRule, Session, SignInWays, TemplateType, TwicePair, VehicleMode, Venue, Wedding, WhyHere,
 } from './types';
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? '';
@@ -123,7 +124,7 @@ export const api = {
   // Guests
   guests: (id: string) => call<Guest[]>('GET', `${w(id)}/guests`),
   createGuest: (id: string, data: GuestInput) => call<Guest>('POST', `${w(id)}/guests`, data),
-  importGuests: (id: string, guests: GuestInput[], attendingStatus: Answer, answers: Answers) => call<{ added: number; already: number; changed: number }>('POST', `${w(id)}/guests/bulk`, { guests, attendingStatus, answers }),
+  importGuests: (id: string, guests: GuestInput[], attendingStatus: Answer, answers: Answers, keepFamilies: boolean) => call<{ added: number; already: number; changed: number }>('POST', `${w(id)}/guests/bulk`, { guests, attendingStatus, answers, keepFamilies }),
   checkList: (id: string, file: File) => call<CheckedList>('POST', `${w(id)}/guests/check-file`, file),
   async emptyList(id: string, kind: 'xlsx' | 'csv'): Promise<void> {
     const url = URL.createObjectURL(await (await send('GET', `${w(id)}/guests/empty-file?kind=${kind}`)).blob());
@@ -149,6 +150,12 @@ export const api = {
   // Seating
   saveRules: (id: string, priorities: Priorities, rules: SeatRule[], customRules: CustomOrganiserRule[] = []) =>
     call<EventItem>('PUT', `${e(id)}/rules`, { priorities, rules, customRules }),
+  requirements: (id: string) => call<RequirementList>('GET', `${e(id)}/constraints`),
+  changeRequirement: (id: string, constraintId: string, data: { importance?: Importance; active?: boolean; verified?: boolean }) => call<Requirement>('PATCH', `${e(id)}/constraints/${constraintId}`, data),
+  /** A plan that waits for an answer. Nothing changes until it is applied. */
+  proposal: (id: string) => call<PlanResult | null>('GET', `${e(id)}/proposal`),
+  applyProposal: (id: string, resultId: string) => call<Room>('POST', `${e(id)}/proposal/apply`, { resultId }),
+  dismissProposal: (id: string) => call('DELETE', `${e(id)}/proposal`),
   updateReminder: (id: string, action: 'dismiss' | 'delete') =>
     call<PlanStatus>('POST', `${e(id)}/reminder`, { action }),
   room: (id: string) => call<Room>('GET', `${e(id)}/layout`),
@@ -232,9 +239,9 @@ export const api = {
     open<{ wedding: PublicWedding; events: PublicEvent[]; open: boolean; reply: FamilyReply | null } & Receipt>('GET', `/api/reply/${encodeURIComponent(token)}`),
   changeReply: (token: string, reply: FamilyReply) => open<Receipt>('PUT', `/api/reply/${encodeURIComponent(token)}`, reply),
   openPersonal: (token: string) =>
-    open<{ open: boolean; guestName: string; wedding: PublicWedding; event: Omit<PublicEvent, 'eventId'>; answer: { attendingStatus: Answer; vehicleMode: VehicleMode | null; seatingNotes: string | null } }>(
+    open<{ open: boolean; guestName: string; wedding: PublicWedding; event: Omit<PublicEvent, 'eventId'>; answer: { attendingStatus: Answer; vehicleMode: VehicleMode | null; seatingNotes: string | null }; wishes?: GuestWishes }>(
       'GET', `/api/rsvp/${encodeURIComponent(token)}`),
-  answerPersonal: (token: string, data: { attendingStatus: 'confirmed' | 'declined'; vehicleMode: VehicleMode; seatingNotes: string | null }) =>
+  answerPersonal: (token: string, data: { attendingStatus: 'confirmed' | 'declined'; vehicleMode: VehicleMode; seatingNotes: string | null; wishes?: GuestWishes }) =>
     open('POST', `/api/rsvp/${encodeURIComponent(token)}`, data),
 };
 

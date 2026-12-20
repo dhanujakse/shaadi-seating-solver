@@ -13,7 +13,7 @@ from .access import friendly
 from .db import Conflict
 from .outside import allowed_origins
 from .repo import repo
-from .routes import accounts, assistant, guests, seating, weddings
+from .routes import accounts, assistant, constraints, guests, seating, weddings
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger().setLevel(logging.INFO)  # AWS Lambda installs its own handler first
@@ -26,7 +26,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
 )
-for module in (accounts, weddings, guests, seating, assistant):
+for module in (accounts, weddings, guests, seating, constraints, assistant):
     app.include_router(module.router)
 
 

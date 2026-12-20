@@ -35,8 +35,8 @@ def seat_facts(g: Guest) -> tuple:
     """Everything about a guest, apart from their answer, that decides where they should sit."""
     return (
         family_key(g), g.category.strip().lower() == "vip", g.isCloseFamily, g.ageCategory or "adult", g.requiresAccessibleSeat,
-        g.comfortPreferences, sorted(g.incompatibleGuestIds), sorted(g.preferredCompanionIds),
-        tuple((c.constraintId, c.text.strip(), c.resolved) for c in g.customConstraints),
+        g.comfortPreferences, sorted(g.incompatibleGuestIds), sorted(g.preferredCompanionIds), sorted(g.importance.items()),
+        tuple((c.constraintId, c.text.strip(), c.resolved, c.action, c.targetId, c.eventId, c.importance) for c in g.customConstraints),
     )
 
 
@@ -95,6 +95,8 @@ def own_rules(event: Event, guests: List[Guest]) -> List[OwnRule]:
 
     out = []
     for r in event.rules:
+        if not r.enabled:
+            continue
         who, other = people(r.who), people(r.other) if r.other else set()
         both = who & other  # nobody can be kept apart from themselves
         out.append(OwnRule(r, who - both, other - both, name(r.who), name(r.other) if r.other else ""))
@@ -106,14 +108,26 @@ def kept_tables(own: List[OwnRule], layout: Layout) -> Dict[str, List[OwnRule]]:
     there = {t.objectId for t in tables_of(layout)}
     out: Dict[str, List[OwnRule]] = {}
     for r in own:
-        if r.rule.kind == "table" and r.who and r.rule.tableId in there:
+        if r.rule.kind == "table" and r.rule.mandatory and r.who and r.rule.tableId in there:
             out.setdefault(r.rule.tableId, []).append(r)  # type: ignore[arg-type]
     return out
 
 
-def separated_pairs(guests: Iterable[Guest]) -> set:
+def separated_pairs(guests: Iterable[Guest], event: Event) -> set:
+    """People who must not share a table. Keeping apart is mandatory, unless somebody made it a preference or switched it off."""
+    from .constraints import constraint_id
+
+    off = set(event.switchedOff)
     people = {g.guestId: g for g in guests}
-    return {tuple(sorted((g.guestId, other))) for g in people.values() for other in g.incompatibleGuestIds if other in people and other != g.guestId}
+    out = set()
+    for g in people.values():
+        for other in g.incompatibleGuestIds:
+            if other in people and other != g.guestId:
+                said = {g.importance.get(f"apart:{other}"), people[other].importance.get(f"apart:{g.guestId}")} - {None}
+                pair = tuple(sorted((g.guestId, other)))
+                if (not said or "must" in said) and not (off and constraint_id(event.eventId, f"pair:{pair[0]}~{pair[1]}:apart") in off):
+                    out.add(pair)
+    return out
 
 
 def tables_of(layout: Layout) -> List[LayoutObject]:
@@ -169,7 +183,7 @@ def check(layout: Layout, guests: List[Guest], event: Event, assignments: Dict[s
         if guest.comfortPreferences.preferSheltered and obj.comfortType not in WARM:
             add("warning", "WARM_SEAT_WANTED", f"{name} asked for a warm seat, but {obj.label} is in the open.", [gid], obj)
         for cc in guest.customConstraints:
-            if not cc.resolved:
+            if not cc.resolved and not cc.action:
                 add("warning", "CUSTOM_CONSTRAINT_REVIEW", f"{name} has a custom constraint needing review: “{cc.text}”.", [gid], obj)
 
     for obj in layout.objects:
@@ -177,7 +191,9 @@ def check(layout: Layout, guests: List[Guest], event: Event, assignments: Dict[s
         if len(here) > capacity_of(obj):
             add("hard", "CAPACITY_EXCEEDED", f"{obj.label} has {len(here)} people but only {capacity_of(obj)} chairs.", here, obj)
 
-    own = own_rules(event, guests)
+    own = [r for r in own_rules(event, guests) if r.rule.mandatory]
+    covered = {f"rule:{r.rule.ruleId}" for r in own if r.rule.kind in ("apart", "table")}  # checked here, in the organizer's words
+    covered |= {f"pair:{a}~{b}:apart" for a, b in separated_pairs(guests, event)}
     for oid, rules_ in kept_tables(own, layout).items():
         obj = next(o for o in layout.objects if o.objectId == oid)
         names = " and ".join(r.name for r in rules_)
@@ -197,41 +213,29 @@ def check(layout: Layout, guests: List[Guest], event: Event, assignments: Dict[s
                 add("hard", "KEPT_APART", f"{r.name} and {r.other_name} must not share a table, but {names} {'is' if len(few) == 1 else 'are'} with them at {obj.label}.", few, obj)
 
     table_of = {gid: seats[s][0] for gid, s in seen.items()}
-    for a, b in sorted(separated_pairs(guests)):
+    for a, b in sorted(separated_pairs(guests, event)):
         if a in table_of and b in table_of and table_of[a].objectId == table_of[b].objectId:
             add("hard", "INCOMPATIBLE_PAIR", f"{people[a].name} and {people[b].name} must not share a table, but both are at {table_of[a].label}.", [a, b], table_of[a])
 
-    # Custom organiser rules validation
-    table_ids = {o.objectId: o for o in layout.objects if o.seats}
-    for cr in event.customRules:
-        if not cr.enabled:
+    # Everything else that is mandatory, and the organizer's custom rules, judged one by one
+    from . import constraints  # here, because it builds on this file
+
+    cons = constraints.collect(event, guests, layout)
+    s = constraints.Seating(layout, guests, cons, assignments, places)
+    codes = {"table_kept": "CUSTOM_TABLE_KEPT", "apart": "CUSTOM_APART", "avoid_table": "CUSTOM_AVOID_AREA"}
+    for c in cons:
+        custom = c.ref.startswith("custom:")
+        if not c.active or not (c.hard or custom) or c.ref in covered or c.category in ("capacity", "one_chair", "wheelchair_chair", "reserved_chair"):
             continue
-        targets = custom_rule_targets(cr, guests)
-        if cr.action == "custom":
-            add("warning", "CUSTOM_RULE_REVIEW", f"Custom rule “{cr.name}” requires organiser review ({cr.description}).", sorted(targets))
-        elif cr.action == "reserve_table":
-            if cr.actionTargetId in table_ids and targets:
-                obj = table_ids[cr.actionTargetId]
-                held = {s.reservedForGuestId for s in obj.seats}
-                for gid in at_table.get(obj.objectId, []):
-                    if gid in people and gid not in held and gid not in targets:
-                        sev = "hard" if cr.priority == "must" else "warning"
-                        add(sev, "CUSTOM_TABLE_KEPT", f"Custom rule “{cr.name}” reserves {obj.label}, but {people[gid].name} sits there.", [gid], obj)
-            elif not cr.actionTargetId or cr.actionTargetId not in table_ids:
-                add("warning", "CUSTOM_RULE_REVIEW", f"Custom rule “{cr.name}” references a table that is not on the layout.", sorted(targets))
-        elif cr.action == "apart_from_guest" and cr.actionTargetId in people:
-            other_id = cr.actionTargetId
-            if other_id in table_of:
-                for gid in targets:
-                    if gid != other_id and gid in table_of and table_of[gid].objectId == table_of[other_id].objectId:
-                        sev = "hard" if cr.priority == "must" else "warning"
-                        add(sev, "CUSTOM_APART", f"Custom rule “{cr.name}” keeps {people[gid].name} apart from {people[other_id].name}.", [gid, other_id], table_of[gid])
-        elif cr.action == "avoid_area" and cr.actionTargetId in table_ids:
-            obj = table_ids[cr.actionTargetId]
-            for gid in at_table.get(obj.objectId, []):
-                if gid in targets:
-                    sev = "hard" if cr.priority == "must" else "warning"
-                    add(sev, "CUSTOM_AVOID_AREA", f"Custom rule “{cr.name}” avoids {obj.label} for {people[gid].name}.", [gid], obj)
+        found = constraints.cases(c, s)
+        if found is None:
+            if custom:
+                add("warning", "CUSTOM_RULE_REVIEW", f"This rule needs your attention. {c.description}" + (f" {constraints.missing_place(c, places)}" if c.applied else ""), c.guestIds)
+            continue
+        for case in found:
+            if not case.ok:
+                obj = next((seats[seen[i]][0] for i in case.guests if i in seen), None)
+                add("hard" if c.hard else "warning", codes.get(c.category, "CUSTOM_RULE") if custom else "MUST_NOT_MET", f"{c.description} {case.text}", case.guests, obj)
     return out
 
 
@@ -271,6 +275,10 @@ def preflight(layout: Layout, guests: List[Guest], event: Event) -> List[PlanPro
             code="NOT_ENOUGH_ACCESSIBLE", canAutoFix=False, guests=[g.name for g in need],
             message=f"{len(need)} {'guest needs' if len(need) == 1 else 'guests need'} a wheelchair-friendly seat, and {have} {'chair is' if have == 1 else 'chairs are'} confirmed. Please select wheelchair-accessible seating on the layout.",
         ))
+    from . import constraints
+
+    found = constraints.review(constraints.collect(event, guests, layout), layout, people)
+    problems += [PlanProblem(code=c.code, message=f"{c.message} {c.suggestion}".strip(), guests=c.guests) for c in found.conflicts]
     return problems
 
 
@@ -308,12 +316,15 @@ def plan_status(layout: Layout, guests: List[Guest], event: Event) -> PlanStatus
             code="GUESTS_WITHOUT_SEAT", guests=[g.name for g in missing],
             message=f"{len(missing)} confirmed {what} no chair yet." if not event.seatUnconfirmed else f"{len(missing)} {what} no chair yet.",
         ))
+    broken = False
     for c in check(layout, guests, event, layout.assignments):
         if c.severity == "hard":
+            broken = True
             problems.append(PlanProblem(code=c.code, message=c.message))
     return PlanStatus(
         canPublish=not problems,
         problems=problems,
+        needsCorrection=broken and bool(seated),
         seated=len(seated),
         toSeat=len(people),
         waitingForReply=sum(status_for(g, event.eventId) not in ("confirmed", "declined") for g in guests),

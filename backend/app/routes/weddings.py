@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends
 
-from .. import ids, same
+from .. import ids, registry, same
 from ..assistant.memory import forget_wedding
 from ..access import current_user, event_or_404, found, merged, my_wedding, organizer, our_wedding, stop
 from ..models import (
@@ -150,7 +150,7 @@ def status_of(wedding: Wedding, event: Event, room: Layout, guests: List[Guest],
     if any(r.tableId and r.tableId not in labels for r in event.rules):
         status.warnings.append("One of your own rules is about a table that is no longer in the room. Please choose another table for it under “Your seating rules”.")
     attending = guests_to_seat(guests, event)
-    unresolved_custom = [(g.name, cc.text) for g in attending for cc in g.customConstraints if not cc.resolved]
+    unresolved_custom = [(g.name, cc.text) for g in attending for cc in g.customConstraints if not cc.resolved and not cc.action]
     if unresolved_custom:
         preview = "; ".join(f"{name}: “{txt}”" for name, txt in unresolved_custom[:3])
         extra = f" (+{len(unresolved_custom) - 3} more)" if len(unresolved_custom) > 3 else ""
@@ -314,7 +314,7 @@ def duplicate_event(event_id: str, body: EventDuplicateRequest, wedding: Wedding
     source, now = event_or_404(event_id), ids.now_iso()
     copy = source.model_copy(update={
         "eventId": ids.new_id(wedding.weddingId, "e"), "name": body.newName or f"{source.name} (copy)",
-        "status": "draft", "publishedVersion": 0, "publishedAt": None, "arrangedAt": "", "rulesAt": "",
+        "status": "draft", "publishedVersion": 0, "publishedAt": None, "arrangedAt": "", "rulesAt": "", "confirmed": {}, "switchedOff": [],
         "rules": source.rules if body.copyLayout else [r for r in source.rules if not r.tableId], "createdAt": now, "updatedAt": now,
     })
     room = repo.get_layout(event_id) if body.copyLayout else None
@@ -327,7 +327,9 @@ def duplicate_event(event_id: str, body: EventDuplicateRequest, wedding: Wedding
                 g.attendance[copy.eventId] = g.attendance[event_id].model_copy()
                 changed.append(g)
         repo.save_guests(changed)
-    return repo.save_event(copy)
+    saved = repo.save_event(copy)
+    registry.refresh(wedding.weddingId)
+    return saved
 
 
 @router.delete("/events/{event_id}")

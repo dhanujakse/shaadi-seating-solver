@@ -110,6 +110,7 @@ class EventDuplicateRequest(BaseModel):
 
 
 Level = Literal["off", "low", "normal", "high"]
+Importance = Literal["must", "high", "medium", "low"]  # "must" is mandatory; the others are preferences
 
 
 class Priorities(BaseModel):
@@ -130,6 +131,9 @@ class Priorities(BaseModel):
     reserveDesignatedAreas: bool = True
     respectCapacity: bool = True
     avoidRestrictedAreas: bool = True
+    defaultWish: Literal["high", "medium", "low"] = "medium"  # for a preference nobody gave a priority
+    # Two preferences of the same priority that exclude each other: count all people alike, or one side first
+    tieBreak: Literal["balanced", "guests", "organizer"] = "balanced"
 
 
 class CustomOrganiserRule(BaseModel):
@@ -140,7 +144,7 @@ class CustomOrganiserRule(BaseModel):
     description: Annotated[str, Field(min_length=1, max_length=300)]
     targetType: Literal["guest", "group", "family", "vip", "elderly"] = "group"
     targetValue: Annotated[str, Field(max_length=120)] = ""
-    action: Literal["near_stage", "near_entrance", "near_restroom", "reserve_table", "apart_from_guest", "avoid_area", "custom"] = "custom"
+    action: Literal["near_stage", "near_entrance", "near_restroom", "quiet", "sit_at_table", "reserve_table", "apart_from_guest", "avoid_area", "custom"] = "custom"
     actionTargetId: Optional[Short] = None
     priority: Literal["must", "high", "normal", "low"] = "normal"
     enabled: bool = True
@@ -163,6 +167,8 @@ class SeatRule(BaseModel):
     together: two families at the same table                   (as far as possible)
     apart:    never at the same table                          (always)
     table:    nobody else sits at this table                   (always)
+
+    That is what they mean unless the organizer gives the rule another importance.
     """
 
     ruleId: Short
@@ -171,6 +177,12 @@ class SeatRule(BaseModel):
     other: Optional[RuleSide] = None
     place: Optional[Literal["stage", "entrance", "restroom"]] = None
     tableId: Optional[Short] = None
+    importance: Optional[Importance] = None
+    enabled: bool = True
+
+    @property
+    def mandatory(self) -> bool:
+        return self.importance == "must" or (self.importance is None and self.kind in ("apart", "table"))
 
     @model_validator(mode="after")
     def _complete(self):
@@ -212,6 +224,8 @@ class Event(EventCreate):
     customRules: List[CustomOrganiserRule] = Field(default_factory=list)
     rulesAt: str = ""  # when those last changed, so people already seated may need another chair
     rulesCheckedAt: str = ""  # when the organizer last looked through the rules
+    confirmed: Dict[str, str] = Field(default_factory=dict)  # requirement -> its content when the organizer confirmed it
+    switchedOff: List[str] = Field(default_factory=list)     # requirements of guests that the organizer switched off
     reminderDismissedAt: str = ""
     reminderDeletedAt: str = ""
     createdAt: str
@@ -227,15 +241,43 @@ class ComfortPreferences(BaseModel):
     preferNearRestroom: bool = False
     preferNearEntrance: bool = False
     preferNearStage: bool = False
+    preferQuiet: bool = False  # away from the stage, the doors and the food
+
+
+WISH_FIELDS = {  # the name of a wish -> where it is kept
+    "warm": "preferSheltered", "nearStage": "preferNearStage", "nearEntrance": "preferNearEntrance",
+    "nearRestroom": "preferNearRestroom", "quiet": "preferQuiet", "shortWalk": "preferShortWalk",
+}
 
 
 class CustomConstraint(BaseModel):
-    """Guest-level custom constraint added by the organiser."""
+    """Something the organiser adds for one guest. With an action the planner follows it; as words only, the organiser must look at it."""
 
     constraintId: Short
     text: Annotated[str, Field(min_length=2, max_length=200)]
     resolved: bool = False
+    action: Optional[Literal["near_stage", "near_entrance", "near_restroom", "quiet", "warm", "sit_at_table", "avoid_table", "with_guest", "apart_from_guest"]] = None
+    targetId: Optional[Short] = None  # the table or the other guest
+    eventId: Optional[Short] = None   # a table belongs to the room of one event
+    importance: Optional[Importance] = None
 
+    @model_validator(mode="after")
+    def _complete(self):
+        if self.action in ("sit_at_table", "avoid_table", "with_guest", "apart_from_guest") and not self.targetId:
+            raise ValueError("Please choose the table or the guest this is about.")
+        return self
+
+
+def _importance_keys(value: Dict[str, str]) -> Dict[str, str]:
+    for key in value:
+        if key not in WISH_FIELDS and key != "family" and not re.fullmatch(r"(with|apart):[\w-]{1,60}", key):
+            raise ValueError("That is not something a guest can ask for.")
+    return value
+
+
+# How much each wish of one guest matters, such as {"nearStage": "high", "family": "must", "with:w1-g2": "low"}
+ImportanceMap = Annotated[Dict[str, Importance], Field(max_length=120), AfterValidator(_importance_keys)]
+Origin = Literal["organizer", "list", "qr", "reply"]
 
 class GuestCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
@@ -253,6 +295,7 @@ class GuestCreate(BaseModel):
     incompatibleGuestIds: List[str] = Field(default_factory=list, max_length=50)
     preferredCompanionIds: List[str] = Field(default_factory=list, max_length=50)
     customConstraints: List[CustomConstraint] = Field(default_factory=list, max_length=20)
+    importance: ImportanceMap = Field(default_factory=dict)  # nothing here means: nobody said
 
     _name = field_validator("name")(_clean_name)
 
@@ -273,6 +316,7 @@ class GuestBulkCreate(BaseModel):
     guests: List[GuestRow] = Field(..., min_length=1, max_length=1000)
     attendingStatus: AttendanceStatus = "confirmed"
     answers: Dict[str, AttendanceStatus] = Field(default_factory=dict)
+    keepFamilies: bool = False  # the organizer says: people with the same family in this list sit together
 
 
 class GuestUpdate(BaseModel):
@@ -291,6 +335,7 @@ class GuestUpdate(BaseModel):
     incompatibleGuestIds: Optional[List[str]] = None
     preferredCompanionIds: Optional[List[str]] = None
     customConstraints: Optional[List[CustomConstraint]] = None
+    importance: Optional[ImportanceMap] = None
 
 
 class GuestDetails(BaseModel):
@@ -333,6 +378,7 @@ class Guest(GuestCreate):
     partyId: Optional[str] = None
     attendance: Dict[str, Attendance] = Field(default_factory=dict)
     notSameAs: List[str] = Field(default_factory=list)  # guests with the same name who are somebody else
+    origins: Dict[str, Origin] = Field(default_factory=dict)  # who told us about each wish
     changedAt: str = ""  # when the family, age or needs last changed: anything that decides where they sit
     createdAt: str
 
@@ -354,10 +400,21 @@ class EventGuest(EventGuestUpdate):
     updatedAt: str
 
 
+class GuestWishes(BaseModel):
+    """What guests may ask for themselves. None means the question was not answered, so whatever we know stays."""
+
+    nearStage: Optional[bool] = None
+    nearEntrance: Optional[bool] = None
+    nearRestroom: Optional[bool] = None
+    quiet: Optional[bool] = None
+    importance: Dict[Literal["warm", "family", "nearStage", "nearEntrance", "nearRestroom", "quiet"], Importance] = Field(default_factory=dict)
+
+
 class RsvpSubmit(BaseModel):
     attendingStatus: Literal["confirmed", "declined"]
     vehicleMode: Optional[VehicleMode] = None
     seatingNotes: Optional[Annotated[str, Field(max_length=500)]] = None
+    wishes: Optional[GuestWishes] = None
 
 
 # ── Family registration through the wedding link ──────────────────────────────
@@ -380,7 +437,7 @@ class PartyVehicle(BaseModel):
     accessibleTransport: bool = False
 
 
-class PartyPreferences(BaseModel):
+class PartyPreferences(GuestWishes):
     warmZone: bool = False
     familyTogether: bool = True
 
@@ -608,6 +665,122 @@ class ParkingAnalysis(BaseModel):
 
 
 # ── Seating plans ─────────────────────────────────────────────────────────────
+class Constraint(BaseModel):
+    """One entry of the registry: something that decides where people sit, and where it came from."""
+
+    constraintId: str  # the same for as long as it is about the same thing
+    weddingId: str
+    eventId: str
+    ref: str           # where it is kept, such as "guest:w1-g2:nearStage" or "rule:r5"
+    source: Literal["organizer", "list", "qr", "reply", "organizer_rule", "global", "venue"]
+    category: Literal[
+        "capacity", "one_chair", "wheelchair_chair", "reserved_chair", "near", "warm", "quiet", "easy_walk",
+        "apart", "together", "family", "table_kept", "at_table", "avoid_table", "care", "note",
+    ]
+    description: str
+    type: Literal["HARD", "SOFT"]
+    priority: Optional[Literal["HIGH", "MEDIUM", "LOW"]] = None  # preferences only
+    priorityChosen: bool = True   # False: nobody said, so the event's default is used
+    guestIds: List[str] = Field(default_factory=list)
+    otherIds: List[str] = Field(default_factory=list)            # the other side of "together" and "apart"
+    familyGroupId: Optional[str] = None
+    place: Optional[Literal["stage", "entrance", "restroom"]] = None
+    tableId: Optional[str] = None
+    applied: bool = True          # False: only words, which the planner cannot follow
+    verified: bool = True         # False: the organizer should look at it
+    active: bool = True
+    createdAt: str = ""
+    updatedAt: str = ""
+
+    @property
+    def hard(self) -> bool:
+        return self.type == "HARD"
+
+
+class ConstraintChange(BaseModel):
+    importance: Optional[Importance] = None
+    active: Optional[bool] = None
+    verified: Optional[bool] = None
+
+
+class ProposalAnswer(BaseModel):
+    resultId: str  # the plan the organizer is looking at, so that a newer one is never applied by mistake
+
+
+class ConstraintConflict(BaseModel):
+    """Mandatory requirements that cannot all be kept, or one that cannot be kept in this room."""
+
+    code: str
+    message: str
+    constraintIds: List[str] = Field(default_factory=list)
+    guests: List[str] = Field(default_factory=list)
+    tables: List[str] = Field(default_factory=list)
+    suggestion: str = ""
+
+
+class ConstraintReview(BaseModel):
+    ready: bool
+    conflicts: List[ConstraintConflict] = Field(default_factory=list)
+    incomplete: List[str] = Field(default_factory=list)    # places the organizer still has to mark
+    needsReview: List[str] = Field(default_factory=list)   # words only, and "must" from guests
+    noPriority: int = 0                                    # preferences that use the default
+
+
+class ConstraintList(BaseModel):
+    constraints: List[Constraint]
+    review: ConstraintReview
+
+
+class PreferenceMiss(BaseModel):
+    constraintId: str
+    description: str
+    source: str
+    guests: List[str] = Field(default_factory=list)
+    reason: str
+
+
+class PriorityResult(BaseModel):
+    satisfied: int = 0
+    unsatisfied: int = 0
+    missed: List[PreferenceMiss] = Field(default_factory=list)  # the first ones; unsatisfied has them all
+
+
+class PlanMove(BaseModel):
+    guestId: str
+    name: str
+    fromTable: str
+    toTable: str
+    reason: str
+
+
+class SolverStage(BaseModel):
+    """One step of the ordered optimisation. Each step may not make an earlier one worse."""
+
+    name: str
+    missed: int      # what is left over, 0 is perfect
+    proven: bool     # True only when the solver proved that nothing better exists
+
+
+class OptimizationReport(BaseModel):
+    summary: str = ""
+    guestsConsidered: int = 0
+    guestsAssigned: int = 0
+    guestsNotAssigned: int = 0
+    hardChecked: int = 0
+    hardSatisfied: int = 0
+    hardConflicts: List[ConstraintConflict] = Field(default_factory=list)
+    high: PriorityResult = Field(default_factory=PriorityResult)
+    medium: PriorityResult = Field(default_factory=PriorityResult)
+    low: PriorityResult = Field(default_factory=PriorityResult)
+    moves: List[PlanMove] = Field(default_factory=list)
+    incomplete: List[str] = Field(default_factory=list)
+    needsReview: List[str] = Field(default_factory=list)
+    stages: List[SolverStage] = Field(default_factory=list)
+    provenBest: bool = False
+    seatsHeld: bool = False  # the best plan with the seated guests where they are; if everybody may move, a better one may exist
+    tieBreak: str = "balanced"
+
+
 class OptimizationRequest(BaseModel):
     preserveExisting: bool = True
     maxTimeSeconds: float = Field(default=6.0, ge=1.0, le=30.0)
@@ -698,6 +871,12 @@ class OptimizationResult(BaseModel):
     assignedCount: int = 0
     guestsMovedCount: int = 0
     explanations: List[str] = Field(default_factory=list)
+    report: Optional[OptimizationReport] = None
+    preview: bool = False       # a proposal: the saved seats are still the old ones
+    applied: bool = False
+    dismissed: bool = False
+    layoutVersion: int = 0      # the room this plan was made for
+    startedAt: str = ""
     solveDurationMs: int = 0
     createdAt: str
 
@@ -737,6 +916,7 @@ class PlanStatus(BaseModel):
     reminderState: Literal["none", "required", "ignored", "deleted"] = "none"
     reminderMessage: Optional[str] = None
     unappliedCount: int = 0
+    needsCorrection: bool = False  # the seats are kept, but they break something mandatory
 
 
 # ── Accounts ──────────────────────────────────────────────────────────────────

@@ -2,36 +2,39 @@
 from __future__ import annotations
 
 import hashlib
+import secrets
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from .. import guest_file, ids, same
+from .. import guest_file, ids, registry, same
 from ..access import current_user, event_or_404, found, merged, my_wedding, our_wedding, stop
 from ..models import (
     Attendance, AttendanceBulkUpdate, ComfortPreferences, Event, EventGuest, FamilyRegistration, FamilyReply, Guest, GuestBulkCreate,
-    GuestDetails, GuestDetailsUpdate, GuestNew, GuestUpdate, Layout, Party, RsvpSubmit, SamePairs, User, Wedding,
+    GuestDetails, GuestDetailsUpdate, GuestNew, GuestUpdate, GuestWishes, Layout, Party, RsvpSubmit, SamePairs, User, Wedding, WISH_FIELDS,
 )
 from ..repo import repo
 from ..security import link_is_valid, link_target, make_link
+from ..solver.constraints import told_by
 from ..solver.rules import family_key, seat_facts
 
 router = APIRouter(prefix="/api", tags=["guests"])
 
 
 # ── Guest list (organizer) ────────────────────────────────────────────────────
-def _new_guest(body: Any, wid: str, status: str, answers: Dict[str, str], events: List[Event]) -> Guest:
+def _new_guest(body: Any, wid: str, status: str, answers: Dict[str, str], events: List[Event], told_by: str = "organizer") -> Guest:
     now = ids.now_iso()
     data = body.model_dump(exclude={"attendingStatus", "answers", "allowDuplicate"})
     if not answers.keys() <= {ev.eventId for ev in events}:
         raise stop(422, "One of those events no longer exists. Please reload the page.", "INVALID")
     each = {ev.eventId: answers.get(ev.eventId, status) for ev in events}
     replies = {eid: Attendance(attendingStatus=s, updatedAt=now) for eid, s in each.items() if s != "expected"}  # type: ignore[arg-type]
-    return Guest(**data, guestId=ids.new_id(wid, "g"), weddingId=wid, attendance=replies, createdAt=now)
+    return registry.noted_by(told_by, Guest(**data, guestId=ids.new_id(wid, "g"), weddingId=wid, attendance=replies, createdAt=now))
 
 
-def _noted(new: Guest, old: Guest) -> Guest:
-    """Remembers when something changed that decides where this guest should sit."""
+def _noted(new: Guest, old: Guest, told_by: str = "organizer") -> Guest:
+    """Remembers when something changed that decides where this guest should sit, and who told us."""
+    new = registry.noted_by(told_by, new, old)
     return new if seat_facts(new) == seat_facts(old) else new.model_copy(update={"changedAt": ids.now_iso()})
 
 
@@ -55,6 +58,7 @@ def create_guest(body: GuestNew, wedding: Wedding = Depends(my_wedding)) -> Gues
     guest = _new_guest(body, wedding.weddingId, body.attendingStatus, body.answers, repo.list_events(wedding.weddingId))
     guest.notSameAs = [g.guestId for g in twins]
     repo.save_guests([guest])
+    registry.refresh(wedding.weddingId)
     return guest
 
 
@@ -64,23 +68,40 @@ def create_guests(body: GuestBulkCreate, wedding: Wedding = Depends(my_wedding))
     events, guests = repo.list_events(wedding.weddingId), repo.list_guests(wedding.weddingId)
     _check_guest_ids(wedding.weddingId, *[g.incompatibleGuestIds for g in body.guests])
     known = same.Known(guests)
+    together = _families_in_list(body, guests) if body.keepFamilies else {}
     added: List[Guest] = []
     already = changed = 0
     for row in body.guests:
         twins = known.all(row.name, row.familyGroupName)
         if twins and not row.allowDuplicate:
             already += 1
-            changed += _bring_up_to_date(twins[0], row) if twins[0] not in added else 0
+            changed += _bring_up_to_date(twins[0], row, together.get(_family_name(row))) if twins[0] not in added else 0
             continue
-        new = _new_guest(row, wedding.weddingId, body.attendingStatus, body.answers, events)
+        row.familyGroupId = row.familyGroupId or together.get(_family_name(row))
+        new = _new_guest(row, wedding.weddingId, body.attendingStatus, body.answers, events, "list")
         new.notSameAs = [g.guestId for g in twins]
         added.append(new)
         known.add(new)
     repo.save_guests(added)
+    registry.refresh(wedding.weddingId)
     return {"added": len(added), "already": already, "changed": changed}
 
 
-def _bring_up_to_date(old: Guest, row: Any) -> bool:
+def _family_name(g: Any) -> str:
+    return same.plain(g.familyGroupName)
+
+
+def _families_in_list(body: GuestBulkCreate, guests: List[Guest]) -> Dict[str, str]:
+    """Family name in this list -> the family they become. Only when the organizer asked for it: the same surname alone
+    never puts people together, and a family that is on the list already under one ID keeps that ID."""
+    size: Dict[str, int] = {}
+    for row in body.guests:
+        size[_family_name(row)] = size.get(_family_name(row), 0) + 1
+    there = {_family_name(g): g.familyGroupId for g in guests if g.familyGroupId and not g.partyId}
+    return {name: there.get(name) or f"fg_{secrets.token_hex(6)}" for name, n in size.items() if name and (n > 1 or name in there)}
+
+
+def _bring_up_to_date(old: Guest, row: Any, family: Optional[str] = None) -> bool:
     """A newer list may correct an age or a family. What a family told us themselves is left alone."""
     def edit(g: Guest) -> Guest:
         changes: Dict[str, Any] = {"phone": g.phone or row.phone}
@@ -88,9 +109,11 @@ def _bring_up_to_date(old: Guest, row: Any) -> bool:
             changes["ageCategory"] = row.ageCategory or g.ageCategory
             if not g.familyGroupId and row.familyGroupName:
                 changes["familyGroupName"] = row.familyGroupName
+            if not g.familyGroupId and family:
+                changes["familyGroupId"] = family
         return _noted(g.model_copy(update=changes), g)
 
-    if edit(old) == old:
+    if edit(old).model_copy(update={"origins": old.origins}) == old:
         return False
     repo.update_guest(old.guestId, edit)
     return True
@@ -147,6 +170,7 @@ def tell_about_guests(body: GuestDetailsUpdate, wedding: Wedding = Depends(my_we
         saved = repo.update_guest(u.guestId, edit)
         if saved:  # removed on another screen in the meantime: the others are still saved
             out.append(saved)
+    registry.refresh(wedding.weddingId)
     return out
 
 
@@ -197,7 +221,9 @@ def join_duplicates(body: SamePairs, wedding: Wedding = Depends(my_wedding)) -> 
         if not now.partyId and family_key(now) in family_now and g.guestId not in changed:
             fid, name = family_now[family_key(now)]
             now = now.model_copy(update={"familyGroupId": fid, "familyGroupName": name, "changedAt": ids.now_iso()})
-        lists = {f: [i for i in swap(getattr(now, f)) if i != g.guestId] for f in ("incompatibleGuestIds", "preferredCompanionIds")}
+        lists: Dict[str, Any] = {f: [i for i in swap(getattr(now, f)) if i != g.guestId] for f in ("incompatibleGuestIds", "preferredCompanionIds")}
+        lists |= {f: {_renamed(k, instead): v for k, v in getattr(now, f).items()} for f in ("importance", "origins")}
+        lists["customConstraints"] = [c.model_copy(update={"targetId": instead.get(c.targetId or "", c.targetId)}) for c in now.customConstraints]
         if any(getattr(now, f) != v for f, v in lists.items()):
             now = now.model_copy(update=lists)
         if now != g:
@@ -207,7 +233,14 @@ def join_duplicates(body: SamePairs, wedding: Wedding = Depends(my_wedding)) -> 
         repo.update_guest(gid, lambda cur, now=now, was=people[gid]: now.model_copy(update={"attendance": {**now.attendance, **{e: a for e, a in cur.attendance.items() if a != was.attendance.get(e)}}}))
     repo.delete_guests(wid, [*instead])
     repo.audit(wid, wedding.ownerId, f"joined {len(instead)} duplicate guests")
+    registry.refresh(wid)
     return list_duplicates(wedding)
+
+
+def _renamed(key: str, instead: Dict[str, str]) -> str:
+    """ "with:<somebody who was joined>" now names the person who was kept."""
+    what, colon, who = key.partition(":")
+    return f"{what}:{instead[who]}" if colon and who in instead else key
 
 
 def _replace_in_rooms(wid: str, instead: Dict[str, str], families: Dict[str, str]) -> None:
@@ -232,17 +265,25 @@ def _replace_in_rooms(wid: str, instead: Dict[str, str], families: Dict[str, str
                     if side and side["kind"] == "family":
                         side["value"] = families.get(side["value"], side["value"])
             repo.update_event(ev.eventId, rules=[r for r in new if r["who"] != r["other"]])
+        if any(r.targetValue in (instead.keys() | families.keys()) or r.actionTargetId in instead for r in ev.customRules):
+            both = {**families, **instead}
+            repo.update_event(ev.eventId, customRules=[
+                {**r.model_dump(), "targetValue": both.get(r.targetValue, r.targetValue), "actionTargetId": instead.get(r.actionTargetId or "", r.actionTargetId)} for r in ev.customRules
+            ])
 
 
 @router.patch("/guests/{guest_id}")
 def update_guest(guest_id: str, body: GuestUpdate, wedding: Wedding = Depends(my_wedding)) -> Guest:
     _check_guest_ids(wedding.weddingId, body.incompatibleGuestIds, body.preferredCompanionIds)
-    return found(repo.update_guest(guest_id, lambda g: _noted(merged(Guest, g, body), g)), "guest")
+    saved = found(repo.update_guest(guest_id, lambda g: _noted(merged(Guest, g, body), g)), "guest")
+    registry.refresh(wedding.weddingId)
+    return saved
 
 
 @router.delete("/guests/{guest_id}")
-def delete_guest(guest_id: str, _: Wedding = Depends(my_wedding)) -> Dict[str, bool]:
+def delete_guest(guest_id: str, wedding: Wedding = Depends(my_wedding)) -> Dict[str, bool]:
     repo.delete_guest(found(repo.get_guest(guest_id), "guest"))
+    registry.refresh(wedding.weddingId)
     return {"deleted": True}
 
 
@@ -268,16 +309,37 @@ def update_attendance(event_id: str, body: AttendanceBulkUpdate, wedding: Weddin
             raise stop(404, "That guest no longer exists.", "NOT_FOUND")
         sent = u.model_dump(exclude_unset=True, exclude={"guestId"})
         out.append(_answer(_set_answer(u.guestId, event_id, sent), event_id))
+    registry.refresh(wedding.weddingId)
     return out
 
 
-def _set_answer(guest_id: str, event_id: str, sent: Dict[str, Any]) -> Guest:
+def _set_answer(guest_id: str, event_id: str, sent: Dict[str, Any], wishes: Optional[GuestWishes] = None) -> Guest:
     def edit(g: Guest) -> Guest:
+        if wishes:
+            g = _noted(_with_wishes(g, wishes), g, "reply")
         old = g.attendance.get(event_id) or Attendance()
         g.attendance[event_id] = Attendance(**{**old.model_dump(), **sent, "updatedAt": ids.now_iso()})
         return g
 
     return found(repo.update_guest(guest_id, edit), "guest")
+
+
+def _with_wishes(g: Guest, wishes: GuestWishes, **also: bool) -> Guest:
+    """What a guest asks for, with how much it matters to them. A question that was not answered changes nothing, and a
+    "no" only takes back what guests said themselves, never what the organizer wrote down."""
+    comfort, matters = g.comfortPreferences.model_dump(), dict(g.importance)
+    said = {k: getattr(wishes, k) for k in ("nearStage", "nearEntrance", "nearRestroom", "quiet")} | also
+    for key, yes in said.items():
+        if yes is None or (not yes and told_by(g, key) in ("organizer", "list")):
+            continue
+        comfort[WISH_FIELDS[key]] = yes
+        if not yes:
+            matters.pop(key, None)
+        elif key in wishes.importance:
+            matters[key] = wishes.importance[key]  # type: ignore[index]
+    if "family" in wishes.importance and g.familyGroupId:
+        matters["family"] = wishes.importance["family"]
+    return g.model_copy(update={"comfortPreferences": ComfortPreferences(**comfort), "importance": matters})
 
 
 # ── Families who replied ──────────────────────────────────────────────────────
@@ -317,6 +379,7 @@ def delete_party(party_id: str, wedding: Wedding = Depends(my_wedding)) -> Dict[
         if guest:
             repo.delete_guest(guest)
     repo.audit(wedding.weddingId, wedding.ownerId, f"family deleted {party_id}")
+    registry.refresh(wedding.weddingId)
     return {"deleted": True}
 
 
@@ -409,13 +472,16 @@ def _apply_reply(party: Party, body: FamilyReply, existing: Dict[str, Guest]) ->
             # Each family shares an ID so the planner keeps them together, unless they say it does not matter
             "familyGroupId": party.partyId if body.preferences.familyTogether else None,
             "familyGroupName": f"{surname} & family" if len(body.attendees) > 1 else None,
-            "comfortPreferences": ComfortPreferences(
-                preferSheltered=body.preferences.warmZone or senior, preferShortWalk=senior,
-                **{k: bool(old and getattr(old.comfortPreferences, k)) for k in ("preferNearRestroom", "preferNearEntrance", "preferNearStage")},  # the organizer's notes stay
-            ),
             "attendance": replies,
         })
-        guests.append(_noted(guest, old) if old else guest)
+        guest = _with_wishes(guest, body.preferences, warm=body.preferences.warmZone)
+        # A warm seat and a short walk come with being a senior. They are not something this guest had to ask for
+        by_age = {"preferSheltered": True, "preferShortWalk": True} if senior else {"preferShortWalk": "shortWalk" in guest.origins}
+        guest = guest.model_copy(update={
+            "comfortPreferences": guest.comfortPreferences.model_copy(update=by_age),
+            "origins": {**guest.origins, **({"warm": guest.origins.get("warm", "qr")} if body.preferences.warmZone else {})},
+        })
+        guests.append(_noted(guest, old, "qr") if old else registry.noted_by("qr", guest))
     updated = party.model_copy(update={
         "primaryGuest": surname, "attending": body.attending, "eventIds": [e.eventId for e in events if e.eventId in chosen] if body.attending else [],
         "contactPhone": body.contactPhone, "guestIds": [g.guestId for g in guests], "vehicle": body.vehicle, "preferences": body.preferences,
@@ -445,6 +511,8 @@ def send_reply(token: str, body: FamilyRegistration, response: Response) -> Dict
     if not repo.create_family(party, guests):
         response.status_code = 200
         party = found(repo.get_party(pid), "reply")
+    else:
+        registry.refresh(wedding.weddingId)
     return _receipt(party)
 
 
@@ -479,6 +547,7 @@ def change_reply(token: str, body: FamilyReply) -> Dict[str, Any]:
     existing = {g.guestId: g for g in (repo.get_guest(i) for i in party.guestIds) if g}
     updated, guests = _apply_reply(party, body, existing)
     repo.update_family(updated, guests, removed=[i for i in existing if i not in updated.guestIds])
+    registry.refresh(party.weddingId)
     return _receipt(updated)
 
 
@@ -493,6 +562,12 @@ def _personal(token: str) -> Tuple[Event, Guest]:
     return event, guest
 
 
+def _own_wishes(g: Guest) -> Dict[str, Any]:
+    """Only what guests said themselves. What the organizer wrote down about them is not shown on a public page."""
+    own = [k for k in ("nearStage", "nearEntrance", "nearRestroom", "quiet") if getattr(g.comfortPreferences, WISH_FIELDS[k]) and g.origins.get(k) in ("qr", "reply")]
+    return {**{k: True for k in own}, "importance": {k: g.importance[k] for k in own if k in g.importance}}
+
+
 @router.get("/rsvp/{token}")
 def open_personal_link(token: str) -> Dict[str, Any]:
     event, guest = _personal(token)
@@ -503,6 +578,7 @@ def open_personal_link(token: str) -> Dict[str, Any]:
         "open": event.rsvpEnabled, "guestName": guest.name, "wedding": _public_wedding(wedding),
         "event": {"name": event.name, "date": event.date, "startTime": event.startTime, "endTime": event.endTime, "venue": {"name": venue.name, "address": venue.address} if venue else None},
         "answer": {"attendingStatus": answer.attendingStatus, "vehicleMode": answer.vehicleMode, "seatingNotes": answer.seatingNotes},
+        "wishes": _own_wishes(guest),
     }
 
 
@@ -511,5 +587,6 @@ def answer_personal_link(token: str, body: RsvpSubmit) -> Dict[str, str]:
     event, guest = _personal(token)
     if not event.rsvpEnabled:
         raise stop(410, "Replies are closed for this event. Please contact the family directly.", "CLOSED")
-    _set_answer(guest.guestId, event.eventId, body.model_dump())
+    _set_answer(guest.guestId, event.eventId, body.model_dump(exclude={"wishes"}), body.wishes)
+    registry.refresh(event.weddingId)
     return {"attendingStatus": body.attendingStatus}

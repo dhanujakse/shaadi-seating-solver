@@ -95,6 +95,12 @@ def pairs(guests: List[Guest]) -> List[Tuple[Guest, Guest, bool]]:
     return sorted(out.values(), key=lambda p: (not p[2], plain(p[0].name)))
 
 
+def _sources(g: Guest) -> Dict[str, str]:
+    from .registry import noted_by  # here, because it needs the database
+
+    return noted_by("organizer", g, g).origins  # type: ignore[return-value]
+
+
 def joined(keep: Guest, drop: Guest) -> Guest:
     """One record with what both knew. Where they disagree, `keep` is right; wishes and rules are never lost."""
     later = {e: a for e, a in drop.attendance.items() if a.attendingStatus in ("confirmed", "declined")}
@@ -117,6 +123,9 @@ def joined(keep: Guest, drop: Guest) -> Guest:
         "incompatibleGuestIds": both("incompatibleGuestIds"),
         "preferredCompanionIds": both("preferredCompanionIds"),
         "notSameAs": both("notSameAs"),
+        "customConstraints": list({c.constraintId: c for c in [*drop.customConstraints, *keep.customConstraints]}.values())[:20],
+        "importance": {**drop.importance, **keep.importance},
+        "origins": {**_sources(drop), **_sources(keep)},
         "attendance": {**later, **mine},
         "changedAt": now_iso(),
     })

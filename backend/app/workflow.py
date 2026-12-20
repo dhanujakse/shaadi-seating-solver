@@ -10,11 +10,11 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-from . import ids
+from . import ids, registry
 from .db import Conflict
-from .models import Event, Job, OptimizationRequest
+from .models import Event, Guest, Job, Layout, OptimizationRequest, OptimizationResult
 from .repo import repo
 from .solver import rules
 from .solver.engine import impossible, make_plan
@@ -56,9 +56,12 @@ def run(job_id: str) -> None:
         if check(job_id)["ready"]:
             solve(job_id)
             finish(job_id)
-    except Exception as err:
+    except PlanStopped as err:  # nothing is broken: somebody changed the guests or the room meanwhile
+        log.info("job=%s stopped: %s", job_id, err)
+        fail(job_id, str(err))
+    except Exception:
         log.exception("job %s failed", job_id)
-        fail(job_id, str(err) if isinstance(err, PlanStopped) else None)
+        fail(job_id)
 
 
 def _load(job_id: str) -> tuple:
@@ -72,12 +75,17 @@ def _load(job_id: str) -> tuple:
 
 def check(job_id: str) -> Dict[str, Any]:
     job, event, layout, guests = _load(job_id)
+    registry.refresh(event.weddingId)
     problems = rules.preflight(layout, guests, event)
     repo.save_job(job.model_copy(update={"status": "RUNNING", "step": "Checking guests and chairs", "layoutVersion": layout.version}))
     if problems:
-        repo.save_result(job_id, impossible(event, layout, guests, job_id, problems))
+        repo.save_result(job_id, _stamped(impossible(event, layout, guests, job_id, problems), job, layout))
         _done(job_id)
     return {"jobId": job_id, "ready": not problems}
+
+
+def _stamped(result: OptimizationResult, job: Job, layout: Layout) -> OptimizationResult:
+    return result.model_copy(update={"preview": job.request.previewOnly, "layoutVersion": layout.version, "startedAt": job.createdAt})
 
 
 def solve(job_id: str) -> Dict[str, Any]:
@@ -85,7 +93,7 @@ def solve(job_id: str) -> Dict[str, Any]:
     repo.save_job(job.model_copy(update={"step": f"Finding the best seats for {len(rules.guests_to_seat(guests, event))} guests"}))
     result = make_plan(event, layout, guests, job.request, job_id)
     log.info("job=%s status=%s guests=%d seated=%d ms=%d", job_id, result.status, result.totalGuests, result.assignedCount, result.solveDurationMs)
-    repo.save_candidate(job_id, result)
+    repo.save_candidate(job_id, _stamped(result, job, layout))
     return {"jobId": job_id}
 
 
@@ -97,21 +105,21 @@ def finish(job_id: str) -> Dict[str, Any]:
         raise PlanStopped("The plan was lost. Please try again.")
     repo.save_job(job.model_copy(update={"step": "Double-checking every rule"}))
     if result.status in ("OPTIMAL", "FEASIBLE") and not job.request.previewOnly:
-        chairs = {a.seatId: a.guestId for a in result.assignments}
-        if any(c.severity == "hard" for c in rules.check(layout, guests, event, chairs)):
+        if breaks_a_rule(event, layout, guests, result):
             raise PlanStopped("The guest list changed while the plan was being made. Please try again.")
         try:
-            repo.update_layout(
-                event.eventId, lambda cur: cur.model_copy(update={"assignments": chairs}),
-                base_version=job.layoutVersion, note=f"Seating plan for {result.assignedCount} guests",
-            )
+            repo.apply_plan(event.eventId, result, f"Seating plan for {result.assignedCount} guests")
         except Conflict:
             raise PlanStopped("The room was changed while the plan was being made. Please try again.") from None
-        # A guest who was changed while the plan was being made is newer than this, so they stay on the list of changes
-        repo.update_event(event.eventId, arrangedAt=job.createdAt, **({"status": "optimized"} if event.status == "draft" else {}))
-    repo.save_result(job_id, result)
+        repo.drop_candidate(job_id)
+    else:
+        repo.save_result(job_id, result)
     _done(job_id)
     return {"jobId": job_id}
+
+
+def breaks_a_rule(event: Event, layout: Layout, guests: List[Guest], result: OptimizationResult) -> bool:
+    return any(c.severity == "hard" for c in rules.check(layout, guests, event, {a.seatId: a.guestId for a in result.assignments}))
 
 
 def _done(job_id: str) -> None:

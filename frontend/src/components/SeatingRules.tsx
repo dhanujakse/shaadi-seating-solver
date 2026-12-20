@@ -9,6 +9,7 @@ import {
   type CustomOrganiserRule,
   type EventItem,
   type Guest,
+  type Importance,
   type Level,
   type Place,
   type Priorities,
@@ -16,6 +17,7 @@ import {
   type RuleSide,
   type SeatRule,
 } from '../types';
+import { HowMuch, IMPORTANCE } from './Importance';
 import { Badge, Button, Check, Choice, Input, Modal, Notice, Select } from './kit';
 
 export const STANDARD: Priorities = {
@@ -33,6 +35,8 @@ export const STANDARD: Priorities = {
   reserveDesignatedAreas: true,
   respectCapacity: true,
   avoidRestrictedAreas: true,
+  defaultWish: 'medium',
+  tieBreak: 'balanced',
 };
 
 const ALWAYS = [
@@ -111,11 +115,16 @@ const CUSTOM_ACTIONS: { value: CustomOrganiserRule['action']; label: string; nee
   { value: 'near_stage', label: 'Keep near the stage' },
   { value: 'near_entrance', label: 'Keep near the entrance' },
   { value: 'near_restroom', label: 'Keep near a restroom' },
+  { value: 'quiet', label: 'Keep at a quiet table' },
+  { value: 'sit_at_table', label: 'Sit at a specific table', needsTarget: 'table' },
   { value: 'reserve_table', label: 'Reserve a specific table/row', needsTarget: 'table' },
   { value: 'avoid_area', label: 'Avoid a specific table/area', needsTarget: 'table' },
   { value: 'apart_from_guest', label: 'Keep away from another guest', needsTarget: 'guest' },
   { value: 'custom', label: 'Other custom condition (flag for review)' },
 ];
+
+/** What a rule without its own importance counts as. */
+const unsaid = (r: Pick<SeatRule, 'kind'>, p: Priorities): Importance => (r.kind === 'apart' || r.kind === 'table' ? 'must' : p.defaultWish ?? 'medium');
 
 const key = (s: RuleSide) => `${s.kind}:${s.value}`;
 const side = (text: string): RuleSide => ({ kind: text.startsWith('family:') ? 'family' : 'group', value: text.slice(text.indexOf(':') + 1) });
@@ -136,7 +145,7 @@ function inWords(r: SeatRule, nameOf: (s: RuleSide) => string, room: Room): stri
   const who = nameOf(r.who);
   if (r.kind === 'near') return `${who} sit near ${PLACES[r.place!]}.`;
   if (r.kind === 'table') return `Only ${who} sit at ${room.objects.find((o) => o.objectId === r.tableId)?.label ?? 'a table that is no longer in the room'}.`;
-  return `${who} and ${nameOf(r.other!)} ${r.kind === 'apart' ? 'never share a table' : 'share a table'}.`;
+  return `${who} and ${nameOf(r.other!)} ${r.kind === 'together' ? 'share a table' : (r.importance ?? 'must') === 'must' ? 'never share a table' : 'do not share a table'}.`;
 }
 
 export function OwnRules({ event, guests, labels, room }: { event: EventItem; guests: Guest[]; labels: string[]; room: Room }) {
@@ -144,7 +153,7 @@ export function OwnRules({ event, guests, labels, room }: { event: EventItem; gu
   const activeCustom = (event.customRules ?? []).filter((cr) => cr.enabled);
   return (
     <ul className="mt-2 list-disc space-y-1 pl-5 text-base empty:hidden">
-      {(event.rules ?? []).map((r) => <li key={r.ruleId}>{inWords(r, nameOf, room)}</li>)}
+      {(event.rules ?? []).filter((r) => r.enabled !== false).map((r) => <li key={r.ruleId}>{inWords(r, nameOf, room)}</li>)}
       {activeCustom.map((cr) => (
         <li key={cr.ruleId}>
           <strong>{cr.name}</strong>: {cr.description}
@@ -201,7 +210,7 @@ function Sheet({ event, others, guests, labels, room, thenPlan, onSaved }: Omit<
       conflicts.push(`Table reservation conflict on ${tName}: multiple rules target the same table (${owners.join(' vs ')}).`);
     }
   }
-  const customGuestConstraints = guests.filter((g) => (g.customConstraints ?? []).some((c) => !c.resolved));
+  const customGuestConstraints = guests.filter((g) => (g.customConstraints ?? []).some((c) => !c.resolved && !c.action));
   const uninterpretableRules = customRules.filter((cr) => cr.enabled && cr.action === 'custom');
 
   const save = (plan: boolean) =>
@@ -296,6 +305,16 @@ function Sheet({ event, others, guests, labels, room, thenPlan, onSaved }: Omit<
               <option value="off">Allow free rearrangement</option>
             </Select>
           </div>
+          <div className="grid gap-4 rounded-xl border border-[#E4DEC9] bg-white px-4 py-2.5 sm:grid-cols-2">
+            <Select label="When nobody said how important a wish is" hint="It then counts like this." value={priorities.defaultWish ?? 'medium'} onChange={(e) => setPriorities({ ...priorities, defaultWish: e.target.value as Priorities['defaultWish'] })}>
+              {(['high', 'medium', 'low'] as const).map((k) => <option key={k} value={k}>{IMPORTANCE[k]}</option>)}
+            </Select>
+            <Select label="When two equally important wishes clash" hint="Higher importance always comes first, whoever asked." value={priorities.tieBreak ?? 'balanced'} onChange={(e) => setPriorities({ ...priorities, tieBreak: e.target.value as Priorities['tieBreak'] })}>
+              <option value="balanced">Make as many people happy as possible</option>
+              <option value="guests">Guests first, then my rules</option>
+              <option value="organizer">My rules first, then guests</option>
+            </Select>
+          </div>
         </div>
       </section>
 
@@ -338,7 +357,7 @@ function Sheet({ event, others, guests, labels, room, thenPlan, onSaved }: Omit<
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-[#10291F]">{cr.name}</span>
-                      <Badge tone={cr.priority === 'must' ? 'bad' : cr.priority === 'high' ? 'good' : 'plain'}>{cr.priority}</Badge>
+                      <Badge tone={cr.priority === 'must' ? 'bad' : cr.priority === 'high' ? 'good' : 'plain'}>{IMPORTANCE[cr.priority === 'normal' ? 'medium' : cr.priority]}</Badge>
                       {!cr.enabled && <Badge>Disabled</Badge>}
                       {cr.enabled && cr.action === 'custom' && <Badge tone="wait">Needs organiser attention</Badge>}
                     </div>
@@ -391,7 +410,8 @@ function Sheet({ event, others, guests, labels, room, thenPlan, onSaved }: Omit<
                   <span className="block text-sm text-[#8A4B16]">No restroom is marked in this room yet, so this has no effect.</span>
                 )}
               </span>
-              <Badge tone={r.kind === 'apart' || r.kind === 'table' ? 'good' : 'plain'}>{r.kind === 'apart' || r.kind === 'table' ? 'Always' : 'If possible'}</Badge>
+              <HowMuch about={inWords(r, nameOf, room)} value={r.importance ?? unsaid(r, priorities)} unset={null} onChange={(v) => setRules(rules.map((x) => (x === r ? { ...x, importance: v } : x)))} />
+              {r.enabled === false && <Badge>Switched off</Badge>}
               <Button size="sm" variant="ghost" aria-label={`Remove the rule: ${inWords(r, nameOf, room)}`} onClick={() => setRules(rules.filter((x) => x !== r))}>
                 <Trash2 className="h-4 w-4" aria-hidden />
               </Button>
@@ -490,8 +510,8 @@ function CustomRuleEditor({
         <Select label="Importance" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value as CustomOrganiserRule['priority'] })}>
           <option value="must">Must follow</option>
           <option value="high">High priority</option>
-          <option value="normal">Normal</option>
-          <option value="low">Low</option>
+          <option value="normal">Medium priority</option>
+          <option value="low">Low priority</option>
         </Select>
       </div>
       <Input label="Description / condition" placeholder="Describe the seating condition" maxLength={280} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
@@ -558,6 +578,7 @@ function NewRule({ families, groups, tables, onAdd, onCancel }: { families: [str
   const [other, setOther] = useState('');
   const [place, setPlace] = useState<Place>('stage');
   const [table, setTable] = useState('');
+  const [matters, setMatters] = useState<Importance | undefined>(undefined); // nothing chosen: "always" for apart and table, the usual importance for the others
   const two = kind === 'apart' || kind === 'together';
   const onlyFamilies = kind === 'together';
   const ready = who && (!two || (other && other !== who)) && (kind !== 'table' || table);
@@ -577,9 +598,10 @@ function NewRule({ families, groups, tables, onAdd, onCancel }: { families: [str
         {kind === 'near' && <Select label="Near" value={place} onChange={(e) => setPlace(e.target.value as Place)}>{(Object.keys(PLACES) as Place[]).map((p) => <option key={p} value={p}>{PLACES[p][0].toUpperCase() + PLACES[p].slice(1)}</option>)}</Select>}
         {kind === 'table' && <Select label="Which table?" value={table} onChange={(e) => setTable(e.target.value)}><option value="">Choose</option>{tables.map((t) => <option key={t.objectId} value={t.objectId}>{t.label} ({count(t.seats.length, 'chair')})</option>)}</Select>}
       </div>
-      <p className="text-sm text-[#4D5A52]">{{ near: 'We do this as far as there is space there.', together: 'We do this if one table is large enough for both.', apart: 'This always holds.', table: 'This always holds. Chairs they do not need stay empty.' }[kind]}</p>
+      <Choice label="How important is it?" value={matters ?? (kind === 'apart' || kind === 'table' ? 'must' : null)} options={(Object.keys(IMPORTANCE) as Importance[]).map((value) => ({ value, label: IMPORTANCE[value] }))} onChange={setMatters} />
+      <p className="text-sm text-[#4D5A52]">{(matters ?? (kind === 'apart' || kind === 'table' ? 'must' : 'medium')) === 'must' ? `This always holds.${kind === 'table' ? ' Chairs they do not need stay empty.' : ' If it cannot, no plan is made and we tell you why.'}` : 'We do this as far as possible, after everything that is more important.'}</p>
       <div className="flex flex-wrap gap-2">
-        <Button disabled={!ready} onClick={() => onAdd({ ruleId: `r${Date.now().toString(36)}`, kind, who: side(who), other: two ? side(other) : null, place: kind === 'near' ? place : null, tableId: kind === 'table' ? table : null })}>Add this rule</Button>
+        <Button disabled={!ready} onClick={() => onAdd({ ruleId: `r${Date.now().toString(36)}`, kind, who: side(who), other: two ? side(other) : null, place: kind === 'near' ? place : null, tableId: kind === 'table' ? table : null, importance: matters ?? null })}>Add this rule</Button>
         <Button variant="ghost" onClick={onCancel}>Cancel</Button>
       </div>
     </div>

@@ -64,7 +64,7 @@ Changing the secret makes every link and login stop working.
 
 The form creates a random submission ID once and reuses it for every retry. The family's record ID is derived from it and is written only if it does not exist yet, so a double tap or a lost connection never counts a family twice. Replies that look alike but have different submission IDs are marked "Maybe sent twice" for the organizer to decide.
 
-A request to sit apart from someone is only a note. It becomes a rule when the organizer sets it, so a public form cannot control the seating.
+A request to sit apart from someone is only a note: it has no name we could check, so it becomes a rule when the organizer sets it. The other wishes (near the stage, the entrance or a restroom, a quiet or a warm table, the family together) are followed at once, with the importance the guest chose. A guest can call one of them a must. It is then mandatory like any other, and stands under "only you can decide these" until the organizer confirms it or makes it a wish.
 
 ## Two ways to a guest list
 
@@ -89,15 +89,16 @@ There are two plans for each event: the **working plan**, which the organizer ed
 
 1. **Check.** Simple counting finds impossible cases at once: too few chairs, or too few wheelchair-friendly ones.
 2. **Solve.** The result is stored apart from the room.
-3. **Finish.** Every rule is checked again by code that does not use OR-Tools, against the guest list as it is at that moment. If the room changed meanwhile, nothing is overwritten.
+3. **Finish.** Every rule is checked again by code that does not use OR-Tools, against the guest list as it is at that moment. If the room changed meanwhile, nothing is overwritten. The new seats, the event, a copy of the old seats and the result are saved in one transaction, so a failure halfway leaves the old seats.
+   When people have seats already, the website asks for a **proposal** (`previewOnly`): it is kept apart, and only "Confirm & Apply" uses it, after the same check. A proposal for a room or a guest list that has changed since is refused.
 4. **Publish.** Refused while anyone lacks a chair or any rule is broken.
 
 Only one plan can be made per event at a time. A lock that expires after three minutes makes sure of that.
 
 | Solver status | What people read |
 |---|---|
-| `OPTIMAL` | "This is the best possible plan" (only when proven) |
-| `FEASIBLE` | "Every rule is met. This is the best plan we found in the time allowed" |
+| `OPTIMAL` | "No better one exists" (only when every step below is proven). When seated guests were kept in place and a wish stayed open, it says "without moving more people" |
+| `FEASIBLE` | "It is the best one found in the time allowed" |
 | `INFEASIBLE` | The reason, the names, and "Fix it for me" where we can |
 | `UNKNOWN` | "Time ran out" |
 
@@ -126,16 +127,40 @@ The new one:
 - starts from a complete plan built in a moment by simple rules, so there is always something to improve
 - picks exact chairs at the end
 
-Costs, from strongest to weakest: leaving a child or a wheelchair user without their family (400), moving someone who already has a seat (150), splitting a family across tables (100), someone who needs a restroom far from one (90), two families who should share a table (80), someone far from the entrance or stage they were meant to be near (45), companions apart (40), away from the table kept for them (15), a cold seat for someone who asked for warmth (12), then crowding and walking distance (1 to 2). The organizer's priorities scale these by 0, 0.4, 1 or 2.5.
+### What decides where people sit
 
-**The organizer's own rules** are put together from choices and stored on the event, because a planner cannot follow free text and should not pretend to. "Never share a table" and "a table to themselves" always hold, and are checked again by `rules.py` before a plan is saved or published. "Near the stage, entrance or a restroom" and "share a table" are tried. Two groups are kept apart with one yes/no question per table, not one per pair of guests, so it stays fast with 400 guests.
+Every requirement is one entry in a list, the registry (`registry.py`, rows `RULE#…` of the event). An entry has an ID that never changes, where it came from (the organizer, an uploaded list, the QR form, a personal link, an own rule, a general preference, the room), whether it is mandatory or a wish, HIGH, MEDIUM or LOW, whether it is active, whether the organizer has to look at it, and when it was made and changed.
+
+The requirement itself stays where it belongs, with the guest, the family or the event. `solver/constraints.py` collects all of them, the registry saves the result after every change and before every plan, and changing an entry of the list changes the record it came from. So there are never two versions of one wish, and sending the same reply twice cannot make two of it. What no longer applies stays in the list as inactive. When nobody said how important a wish is, the event's usual importance counts (medium, unless the organizer changes it) and the entry says so.
+
+**Families** are people who registered together, or whom the organizer put together, also by answering "yes" for a whole list. The same family name alone never groups anybody.
+
+### The order of the optimisation
+
+Mandatory requirements are limits of the model: no plan can break them, and none is ever relaxed by itself. Before solving, `review` looks for mandatory requirements that exclude each other. If the solver proves that no plan exists, a second, smaller model finds the fewest requirements that would have to give way, and the organizer is told which ones, for whom. The seats stay as they were.
+
+Wishes are optimised one step after the other, and what a step reaches becomes a limit for all later ones (`Problem.stages`, `model.improve`):
+
+1. a chair for everyone, and children and wheelchair users with somebody to help
+2. HIGH wishes
+3. people who have a seat keep it (the "keep seats" setting moves this before HIGH, after LOW, or switches it off)
+4. MEDIUM wishes, then LOW ones
+5. the fine differences between plans that are equally good so far
+
+So no number of low wishes can outweigh one high wish. Two wishes of the same importance that exclude each other are decided by counting people, or guests before the organizer's rules, or the other way round (`tieBreak`). When people already have seats, the planner first looks for a plan in which nobody moves, and starts from that. Time that is left over goes back to the first step without a proof. A plan is only called the best when the solver proved every step. `solver/report.py` explains the finished plan: what was kept, each wish that was not and why, each person who moved and why, and what is not marked in the room yet. Places nobody marked are never guessed.
+
+The last step uses these costs, from strongest to weakest: leaving a child or a wheelchair user without their family (400), moving someone who already has a seat (150), splitting a family across tables (100), someone who needs a restroom far from one (90), two families who should share a table (80), someone far from the entrance or stage they were meant to be near (45), companions apart (40), away from the table kept for them (15), a cold seat for someone who asked for warmth (12), then crowding and walking distance (1 to 2). The organizer's priorities scale these by 0, 0.4, 1 or 2.5.
+
+**The organizer's own rules** are put together from choices and stored on the event, because a planner cannot follow free text and should not pretend to. "Never share a table" and "a table to themselves" hold always, and "near the stage, entrance or a restroom" and "share a table" are wishes, unless the organizer gives a rule another importance. Whatever is mandatory is checked again by `rules.py` before a plan is saved or published. Two groups are kept apart with one yes/no question per table, not one per pair of guests, so it stays fast with 400 guests.
 
 Measured on an 8-core laptop with the sample wedding:
 
 | Event | Result | Time |
 |---|---|---|
-| 120 guests, 130 chairs | Best possible, proven | about 1 second |
-| 357 guests, 420 chairs | All 94 families together; within about 1.2% of the best score possible | about 7 seconds, where it is told to stop |
+| 122 guests | Best possible, proven | about 1 second |
+| 355 guests | Best possible, proven | about 3 to 6 seconds |
+| 355 guests, a third of them with extra wishes | Everything mandatory kept; not proven to be the best | about 6 seconds, where it is told to stop |
+| 400 guests seated, 6 late ones added | Nobody moved | 2 to 4.5 seconds |
 
 Lambda has fewer processors. It will still seat everyone, but the last improvements may be missed within the same time.
 
@@ -160,14 +185,14 @@ One table, with the content of each record stored as JSON.
 |---|---|---|
 | `USER#…` | `META` | Account |
 | `W#…` | `META`, `EVENT#…`, `VENUE#…`, `GUEST#…`, `PARTY#…`, `INVITE`, `COUPLE`, `AUDIT#…` | Everything about a wedding |
-| `E#…` | `LAYOUT`, `SNAP#…`, `LOCK`, `JOB#…`, `CANDIDATE#…`, `RESULT`, `PLAN#…`, `PARKING` | Everything about one event's seating |
+| `E#…` | `LAYOUT`, `SNAP#…`, `LOCK`, `JOB#…`, `CANDIDATE#…`, `RESULT`, `PLAN#…`, `PARKING`, `RULE#…` | Everything about one event's seating |
 
 `gsi1` (`g1`, `g2`) lists an organizer's weddings. `ttl` removes old jobs. Every record has a revision that changes on each save. A save based on an old revision is refused and tried again, so two people editing at once do not erase each other's work.
 
 ## Known limits
 
 - 1,500 chairs per room, 1,000 guests per file and 30 own rules per event.
-- Two households with the same family name in a file are treated as one family. The file check points this out when a family is larger than 12.
+- If the organizer says that families in a file sit together, two households with the same family name become one family. The file check points this out when a family is larger than 12.
 - Password reset by email works only when a mail server is set up. Couples get a new passcode from their organizer.
 - Two weddings cannot share a username for their couples.
 - Parking at a shared venue counts events of the same wedding only.

@@ -10,6 +10,7 @@ from typing import Dict, List
 
 from ..models import Event, Guest, Layout, SeatChange
 from . import rules
+from .constraints import Seating, cases, collect
 from .places import Places
 from .reasons import RULES, Finding, Room
 
@@ -27,6 +28,17 @@ def new_needs(layout: Layout, guests: List[Guest], event: Event) -> Dict[str, Li
         g.guestId: [f for f in room.findings(g) if not f.ok and f.rule in RULES and (g.guestId in later or (restrooms and f.rule == 11) or (ruled and f.rule == 19))]
         for g in guests if g.guestId in room.seat and (g.guestId in later or ruled or rules.needs_restroom(g))
     }
+    # What was written down for one guest, and the organizer's custom rules, are not among the hall rules above
+    cons = [
+        c for c in collect(event, guests, layout)
+        if c.active and c.applied and not c.hard and ((ruled and c.ref.startswith("custom:")) or (later & {*c.guestIds} and (":custom:" in c.ref or c.ref.endswith(":quiet"))))
+    ]
+    seating = Seating(layout, guests, cons) if cons else None
+    for c in cons:
+        for case in cases(c, seating) or []:  # type: ignore[arg-type]
+            for gid in case.guests if not case.ok else []:
+                if ruled or gid in later:
+                    found.setdefault(gid, []).append(Finding(19, False, f"{c.description} {case.text}"))
     return {gid: f for gid, f in found.items() if f}
 
 

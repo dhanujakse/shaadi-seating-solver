@@ -2,7 +2,7 @@
 
 Row keys (one table):
     W#{wedding}  META | EVENT#.. | VENUE#.. | GUEST#.. | PARTY#.. | INVITE | COUPLE | AUDIT#..
-    E#{event}    LAYOUT | SNAP#{version} | PARKING | RESULT | LOCK | JOB#.. | CANDIDATE#.. | PLAN#{version}
+    E#{event}    LAYOUT | SNAP#{version} | PARKING | RESULT | LOCK | JOB#.. | CANDIDATE#.. | PLAN#{version} | RULE#{requirement}
     USER#{name}  META          (an organizer's name is their email)
     CODE#{email} META          (a code for a forgotten password)
 """
@@ -17,7 +17,7 @@ from pydantic import BaseModel
 from . import ids
 from .db import ABSENT, Conflict, DynamoTable, LocalTable, Row, Write, change
 from .models import (
-    Event, Guest, Job, Layout, LayoutVersion, OptimizationResult, ParkingConfig, Party, User, Venue, Wedding,
+    Constraint, Event, Guest, Job, Layout, LayoutVersion, OptimizationResult, ParkingConfig, Party, User, Venue, Wedding,
 )
 from .security import DATA_DIR
 
@@ -262,12 +262,48 @@ class Repo:
             self._snapshot(layout, note)
         return layout
 
-    def _snapshot(self, layout: Layout, note: str) -> None:
+    @staticmethod
+    def _snapshot_row(layout: Layout, note: str) -> Row:
         snap = LayoutVersion(
             versionId=ids.new_id(layout.eventId, "s"), layoutId=layout.layoutId, eventId=layout.eventId,
             versionNumber=layout.version, note=note, snapshot=layout, createdAt=ids.now_iso(),
         )
-        self._put(_e(layout.eventId), f"SNAP#{layout.version:08d}", snap)
+        return Row(_e(layout.eventId), f"SNAP#{layout.version:08d}", snap.model_dump())
+
+    def _snapshot(self, layout: Layout, note: str) -> None:
+        self.table.write([Write(self._snapshot_row(layout, note))])
+        self._drop_old_snapshots(layout)
+
+    def apply_plan(self, event_id: str, result: OptimizationResult, note: str) -> Layout:
+        """The new seats, the event, both versions of the room and the result are saved together, or nothing is.
+        Raises Conflict when the room was changed since the plan was made."""
+        for attempt in range(5):
+            room_row, event_row = self.table.get(_e(event_id), "LAYOUT"), self.table.get(_w(event_id), f"EVENT#{event_id}")
+            if room_row is None or event_row is None:
+                raise KeyError(event_id)
+            before, event, now = Layout(**room_row.data), Event(**event_row.data), ids.now_iso()
+            if before.version != result.layoutVersion:
+                raise Conflict("stale")
+            after = before.model_copy(update={"assignments": {a.seatId: a.guestId for a in result.assignments}, "version": before.version + 1, "updatedAt": now})
+            # A guest who was changed while the plan was being made is newer than it, so they stay on the list of changes
+            event = event.model_copy(update={"arrangedAt": result.startedAt or now, "updatedAt": now, **({"status": "optimized"} if event.status == "draft" else {})})
+            room_row.data, event_row.data = after.model_dump(), event.model_dump()
+            writes = [
+                Write(room_row, expect=room_row.rev), Write(event_row, expect=event_row.rev), Write(self._snapshot_row(after, note)),
+                Write(Row(_e(event_id), "RESULT", result.model_copy(update={"applied": True}).model_dump())),
+            ]
+            if before.assignments and self.table.get(_e(event_id), f"SNAP#{before.version:08d}") is None:
+                writes.append(Write(self._snapshot_row(before, "The seats before the new plan")))
+            try:
+                self.table.write(writes)
+            except Conflict:
+                time.sleep(0.02 * (attempt + 1))  # the event may have been edited; a changed room is noticed above
+                continue
+            self._drop_old_snapshots(after)
+            return after
+        raise Conflict(f"{event_id} is being changed by too many people at once")
+
+    def _drop_old_snapshots(self, layout: Layout) -> None:
         old = self.table.query(_e(layout.eventId), "SNAP#", newest_first=True)[KEEP_SNAPSHOTS:]
         if old:
             self.table.delete_many([(r.pk, r.sk) for r in old])
@@ -275,6 +311,16 @@ class Repo:
     def list_snapshots(self, event_id: str) -> List[LayoutVersion]:
         rows = self.table.query(_e(event_id), "SNAP#", newest_first=True, limit=KEEP_SNAPSHOTS)
         return [LayoutVersion(**r.data) for r in rows]
+
+    # ── everything that decides where people sit ──────────────────────────────
+    def list_constraints(self, event_id: str) -> List[Constraint]:
+        return self._list(Constraint, _e(event_id), "RULE#")
+
+    def save_constraints(self, event_id: str, changed: List[Constraint], removed: List[str]) -> None:
+        if changed:
+            self.table.put_many([Row(_e(event_id), f"RULE#{c.constraintId}", c.model_dump()) for c in changed])
+        if removed:
+            self.table.delete_many([(_e(event_id), f"RULE#{i}") for i in removed])
 
     # ── planning jobs ─────────────────────────────────────────────────────────
     def take_lock(self, event_id: str, job_id: str, seconds: int) -> bool:
@@ -312,7 +358,14 @@ class Repo:
     def save_result(self, job_id: str, result: OptimizationResult) -> None:
         event_id = ids.event_of(job_id)
         self._put(_e(event_id), "RESULT", result)
-        self.table.delete_many([(_e(event_id), f"CANDIDATE#{job_id}")])
+        self.drop_candidate(job_id)
+
+    def drop_candidate(self, job_id: str) -> None:
+        self.table.delete_many([(_e(ids.event_of(job_id)), f"CANDIDATE#{job_id}")])
+
+    def dismiss_result(self, event_id: str, result_id: str) -> Optional[OptimizationResult]:
+        data = change(self.table, _e(event_id), "RESULT", lambda d: {**d, "dismissed": True} if d["resultId"] == result_id and not d.get("applied") else None)
+        return OptimizationResult(**data) if data else None
 
     def latest_result(self, event_id: str) -> Optional[OptimizationResult]:
         return self._get(OptimizationResult, _e(event_id), "RESULT")

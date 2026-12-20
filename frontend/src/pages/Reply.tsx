@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { CalendarPlus, Copy, MapPin, Plus, X } from 'lucide-react';
 import { api } from '../api';
 import { Button, Card, Check, Choice, Input, Loading, Notice, TextArea } from '../components/kit';
+import { Wish, Wishes, withKey, without } from '../components/Importance';
 import { AGES, GENDERS, copyText, messageOf, niceDate, niceDays, niceTime, useAction } from '../lib';
 import { uid } from '../room';
 import type { Age, Attendee, FamilyReply, Gender, PublicEvent, PublicWedding, Receipt, VehicleMode } from '../types';
@@ -164,13 +165,14 @@ export default function Reply({ change = false }: { change?: boolean }) {
                   </Card>
                   <Card className="space-y-3">
                     <h2 className="text-2xl font-semibold">Anything else?</h2>
-                    <Check
-                      label="Seat our family together as an explicit group"
-                      hint={form.attendees.length > 1 ? `All ${form.attendees.length} members in this submission will be saved as an explicit family seating group.` : 'If you add more family members, they will be considered for sitting together.'}
-                      checked={form.preferences.familyTogether}
-                      onChange={(e) => set({ preferences: { ...form.preferences, familyTogether: e.target.checked } })}
-                    />
-                    <Check label="We would like a warm seat, away from the wind" checked={form.preferences.warmZone} onChange={(e) => set({ preferences: { ...form.preferences, warmZone: e.target.checked } })} />
+                    <Wish about="our family together" label="Seat our family together" hint={form.attendees.length > 1 ? `All ${form.attendees.length} of you at one table.` : undefined}
+                      checked={form.preferences.familyTogether} matters={form.preferences.importance?.family}
+                      onCheck={(yes) => set({ preferences: { ...form.preferences, familyTogether: yes, importance: without(form.preferences.importance, 'family') } })}
+                      onMatters={(v) => set({ preferences: { ...form.preferences, importance: withKey(form.preferences.importance, 'family', v) } })} />
+                    <Wish about="a warm seat" label="We would like a warm seat, away from the wind" checked={form.preferences.warmZone} matters={form.preferences.importance?.warm}
+                      onCheck={(yes) => set({ preferences: { ...form.preferences, warmZone: yes, importance: without(form.preferences.importance, 'warm') } })}
+                      onMatters={(v) => set({ preferences: { ...form.preferences, importance: withKey(form.preferences.importance, 'warm', v) } })} />
+                    <Wishes value={form.preferences} onChange={(w) => set({ preferences: { ...form.preferences, ...w } })} />
                     <Input label="Phone number, if you like" type="tel" autoComplete="tel" maxLength={30} value={form.contactPhone ?? ''} onChange={(e) => set({ contactPhone: e.target.value })} />
                     <TextArea label="Is there anyone you would rather not sit with?" maxLength={300} value={form.separationRequest ?? ''} onChange={(e) => set({ separationRequest: e.target.value })} hint="Only the wedding organizer will see this." />
                   </Card>

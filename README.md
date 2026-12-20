@@ -46,7 +46,7 @@ These rules are never broken. If they cannot all be met, the website says why an
 - reserved chairs are kept
 - groups you keep apart never share a table, and a table you keep for somebody is only for them
 
-These are met as well as possible, and the organizer can change how much each one matters: families together, children with their adults, warm seats and short walks for seniors, and not moving people who already have a seat. You can add your own rules for each event.
+Everything else is a wish: high ones are served first, then medium, then low. A low wish never wins over a higher one. Guests can say how much a wish matters when they reply, and the organizer can change it: families together, children with their adults, warm seats and short walks for seniors, and not moving people who already have a seat. You can add your own rules for each event.
 
 ## Where things are
 
@@ -54,12 +54,14 @@ These are met as well as possible, and the organizer can change how much each on
 backend/app/routes/    the API, by screen
 backend/app/solver/    the seating planner (Google OR-Tools), following docs/hall-seating-rules.pdf
 backend/app/assistant/ the chatbot: answers.py is what it knows by itself, orders.py the changes it can prepare
+backend/app/registry.py    the list of everything that decides where people sit
 backend/app/repo.py    everything that is saved; SQLite here, DynamoDB on AWS
 frontend/src/pages/    one file per screen
 frontend/src/components/homepage/   the scenes of the home page
 frontend/src/components/ui.tsx      buttons and cards of the home page and sign-in pages
 frontend/src/components/kit.tsx     buttons and cards of every other screen
 infra/template.yaml    the AWS setup
+infra/deploy.py        puts everything on AWS
 docs/architecture.md   how it fits together, and why
 ```
 
@@ -74,20 +76,17 @@ cd frontend; npm run build
 
 ## Putting it on AWS
 
-You need an AWS account, the AWS CLI signed in, and the [SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html) with Python 3.12 (or Docker, with `sam build --use-container`). This creates paid resources, though a wedding-sized workload is small.
+You need an AWS account, the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) 2.32 or newer, Python and Node.js. No Docker and no SAM CLI.
 
-1. Connect the repository to AWS Amplify Hosting. Note the website address it gives you.
-2. Create the backend, giving that address as `WebsiteUrl`:
-   ```
-   sam build --template infra/template.yaml
-   sam deploy --guided
-   ```
-3. In Amplify, set the environment variable `VITE_API_URL` to the `ApiUrl` that step 2 printed, and deploy the website again.
-   For Google sign-in, also give `GoogleClientId` and `GoogleClientSecret`, and add `<website address>/auth/google/callback` as a redirect address in the Google console. For forgotten passwords, give the `Smtp…` settings. For the chatbot's AI helper, give `GroqApiKey`.
-4. In Amplify, under **Rewrites and redirects**, add this rule so that invitation links open:
+```
+aws login --profile vivahsthan
+python infra/deploy.py --profile vivahsthan --demo
+```
 
-   | Source | Target | Type |
-   |---|---|---|
-   | `</^[^.]+$\|\.(?!(css\|gif\|ico\|jpg\|jpeg\|js\|png\|txt\|svg\|woff\|woff2\|ttf\|map\|json\|webp)$)([^.]+$)/>` | `/index.html` | 200 (Rewrite) |
+It shows the account and asks before it creates anything. At the end it prints the address of the website. Run the same command again to put a newer version online; the weddings stay. `--demo` lets visitors open a sample wedding without an account. `--check` builds everything and uploads nothing.
 
-The database, the archive and the signing secret are kept if you delete the stack, so no wedding is lost by accident. Remove them by hand when you no longer need them.
+**What it uses:** Amplify Hosting (website), API Gateway and Lambda (API), Step Functions and Lambda (planner), DynamoDB, S3 and Secrets Manager. A small wedding costs little, but not everything is always free: the secret has a monthly price. Set a budget alert first.
+
+**Optional services:** Google sign-in, email for forgotten passwords and the chatbot's AI helper. In the CloudFormation console choose the stack `vivahsthan`, **Update**, **Use existing template**, and fill in `GoogleClientId` and `GoogleClientSecret`, the `Smtp…` settings or `GroqApiKey`. For Google, also add `<website address>/auth/google/callback` as a redirect address in the Google console.
+
+**Taking it offline:** delete the stack in CloudFormation and the app in Amplify. The database, the archive and the signing secret are kept, so no wedding is lost by accident. Remove them by hand, with the `vivahsthan-deploy-…` bucket, when you no longer need them.

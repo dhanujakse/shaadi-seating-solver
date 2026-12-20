@@ -10,13 +10,18 @@ from ..models import (
     Event, Guest, Layout, MovedGuest, OptimizationAssignment, OptimizationRequest, OptimizationResult, PlanProblem, TableOccupancy,
 )
 from . import rules
+from .constraints import collect, review
 from .problem import Problem, build, choose_chairs, starting_plan
 from .reasons import RULES, Room, rule_check
+from .report import explain_clash, write_report
 
 
 def impossible(event: Event, layout: Layout, guests: List[Guest], result_id: str, problems: List[PlanProblem]) -> OptimizationResult:
-    """The answer when simple counting already shows no plan can exist."""
+    """The answer when no plan can exist: too few chairs, or mandatory requirements that exclude each other."""
+    cons = collect(event, guests, layout)
+    conflicts = review(cons, layout, rules.guests_to_seat(guests, event)).conflicts
     return OptimizationResult(
+        report=write_report(event, layout, guests, cons, {}, [], conflicts),
         resultId=result_id, eventId=event.eventId, status="INFEASIBLE", problems=problems,
         totalSeats=sum(rules.capacity_of(t) for t in rules.tables_of(layout)),
         totalGuests=len(rules.guests_to_seat(guests, event)), createdAt=now_iso(),
@@ -31,21 +36,26 @@ def make_plan(event: Event, layout: Layout, guests: List[Guest], req: Optimizati
 
     p = build(layout, guests, event, req)
     start = starting_plan(p)
-    from .model import improve  # loaded here so nothing else pays for importing OR-Tools
+    from .model import blame, improve  # loaded here so nothing else pays for importing OR-Tools
 
-    status, counts = improve(p, start, req.maxTimeSeconds)
-    chairs = choose_chairs(p, counts)
-    everyone_seated = len(chairs) == len(p.guests)
-    if status == "UNKNOWN" and everyone_seated:
-        status = "FEASIBLE"  # the starting plan is complete, and it is checked like any other
-    if status != "UNKNOWN" and not everyone_seated:
-        # OPTIMAL proves that no arrangement seats everyone. Otherwise we only ran out of time.
-        status = "INFEASIBLE" if status == "OPTIMAL" else "UNKNOWN"
+    found = improve(p, start, req.maxTimeSeconds)
+    chairs, status = choose_chairs(p, found.counts) if found.counts else {}, found.status
+    conflicts = []
+    if len(chairs) < len(p.guests):
+        # Only a proof says that no arrangement seats everyone. Otherwise we ran out of time.
+        status = "INFEASIBLE" if status == "INFEASIBLE" or (found.stages and found.stages[0].proven) else "UNKNOWN"
+        if status == "INFEASIBLE":
+            blamed = blame(build(layout, guests, event, req, explain=True), req.maxTimeSeconds)
+            if blamed:
+                conflicts = [explain_clash(blamed, collect(event, guests, layout), p.guests)]
 
     broken = [c for c in rules.check(layout, guests, event, chairs) if c.severity == "hard"]
     if broken:
         raise RuntimeError(f"Optimizer broke a rule ({broken[0].code}); the plan was discarded")
     result = describe(p, chairs, layout, event, guests, result_id, status)
+    result.report = write_report(event, layout, guests, collect(event, guests, layout), chairs, found.stages, conflicts)
+    for c in conflicts:
+        result.problems.append(PlanProblem(code=c.code, message=f"{c.message} {c.suggestion}", guests=c.guests))
     result.solveDurationMs = int((time.perf_counter() - began) * 1000)
     return result
 
@@ -65,7 +75,7 @@ def describe(p: Problem, chairs: Dict[str, str], layout: Layout, event: Event, e
         if gid in table_of and table_of[gid] != p.tables[t].objectId
     ]
     if p.before:
-        facts.append("Nobody who already had a seat was moved." if not moved else f"{len(moved)} of {len(p.before)} people who already had a seat were moved to another table.")
+        facts.append("Nobody who already had a seat moves." if not moved else f"A different table for {len(moved)} of the {len(p.before)} people who already had a seat.")
 
     fresh = [gid for gid in table_of if gid not in p.before] if p.before else []
     changed = {gid for gid, keep in p.loose.items() if keep == 0} & table_of.keys()
@@ -76,7 +86,7 @@ def describe(p: Problem, chairs: Dict[str, str], layout: Layout, event: Event, e
     ]
     for g in p.guests.values():
         for cc in g.customConstraints:
-            if not cc.resolved:
+            if not cc.resolved and not cc.action:
                 still_open.append(f"{g.name} custom constraint needs organiser review: “{cc.text}”")
     for cr in event.customRules:
         if cr.enabled and cr.action == "custom":

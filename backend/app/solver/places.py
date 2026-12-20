@@ -63,6 +63,12 @@ class Places:
             if usable:
                 self._restroom[wheelchair] = self._measure([min(distance_to(r, m) for r in usable) for m in middle])
         self.warm = [o.comfortType in WARM for o in self.tables]
+        # Quiet: the half of the tables furthest from the stage, the doors and the food, and never one next to the stage
+        noise = [*of(*STAGE), *rush]
+        self.has_noise = bool(noise)
+        calm = [min(distance_to(o, m) for o in noise) for m in middle] if noise else []
+        line = sorted(calm, reverse=True)
+        self.quiet = [line.index(d) < math.ceil(len(calm) / 2) and not self.near_stage[t] for t, d in enumerate(calm)] if noise else [True] * len(self.tables)
         self.busy = {s for s, p in self.at.items() if any(distance_to(o, p) < BUSY_REACH for o in rush)}
         self.unsafe = self.busy | {s for s, p in self.at.items() if any(distance_to(o, p) < BUSY_REACH * 0.75 for o in hot)}
         share = lambda bad: [sum(s.seatId in bad for s in o.seats) / len(o.seats) for o in self.tables]  # noqa: E731

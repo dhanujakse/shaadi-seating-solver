@@ -72,6 +72,16 @@ def family(*names, events, **kw):
     return {"submissionId": uuid.uuid4().hex, "attending": True, "eventIds": events, "attendees": people, **kw}
 
 
+def mark_wheelchair_chairs(p, eid, how_many=2):
+    """The organizer says which chairs a wheelchair user can use. They are never invented: here, those closest to the entrance."""
+    room = p.ok("GET", f"/api/events/{eid}/layout")
+    door = next(o for o in room["objects"] if o["type"] == "entrance")
+    away = lambda o: abs(o["x"] + o["width"] / 2 - door["x"] - door["width"] / 2) + abs(o["y"] + o["height"] / 2 - door["y"] - door["height"] / 2)  # noqa: E731
+    for seat in [s for o in sorted((o for o in room["objects"] if o["seats"]), key=away) for s in o["seats"]][:how_many]:
+        seat["isAccessible"] = True
+    return p.ok("PUT", f"/api/events/{eid}/layout", json={"objects": room["objects"], "baseVersion": room["version"]})
+
+
 def plan(p, eid, **kw):
     job = p.ok("POST", f"/api/events/{eid}/optimize", json={"maxTimeSeconds": 3, **kw})
     for _ in range(200):
@@ -110,6 +120,9 @@ def test_the_whole_story():
     assert row["ages"] == {"adult": 2, "elderly": 2, "child": 1}
     assert row["vehicles"]["cars"] == 1, "five people in one car is one car"
 
+    blocked = plan(asha, eid)["result"]
+    assert blocked["status"] == "INFEASIBLE" and [p["code"] for p in blocked["problems"]] == ["NOT_ENOUGH_ACCESSIBLE"], "no wheelchair place is invented"
+    mark_wheelchair_chairs(asha, eid)
     job = plan(asha, eid)
     assert job["status"] == "SUCCEEDED" and job["result"]["status"] == "OPTIMAL", job
     assert len({a["objectId"] for a in job["result"]["assignments"]}) == 1
@@ -367,7 +380,7 @@ def test_every_management_route_needs_the_right_login():
     login = asha.ok("POST", f"/api/weddings/{wid}/couple-login", json={"username": f"c-{uuid.uuid4().hex[:6]}"})
     couple = visitor()
     couple.headers["Authorization"] = "Bearer " + couple.ok("POST", "/api/auth/login", json={"username": login["username"], "password": login["passcode"]})["token"]
-    ids = {"wedding_id": wid, "event_id": eid, "venue_id": vid, "guest_id": gid, "party_id": pid, "job_id": f"{eid}-j0123456789", "version_id": f"{eid}-s0123456789", "action": "replace"}
+    ids = {"wedding_id": wid, "event_id": eid, "venue_id": vid, "guest_id": gid, "party_id": pid, "job_id": f"{eid}-j0123456789", "version_id": f"{eid}-s0123456789", "constraint_id": f"{eid}-c0123456789", "action": "replace"}
     public = ("/api/auth/", "/api/invite/", "/api/reply/", "/api/rsvp/", "/api/health")
     couple_may = {"/api/auth/me", "/api/weddings/{wedding_id}", "/api/weddings/{wedding_id}/overview", "/api/weddings/{wedding_id}/events", "/api/weddings/{wedding_id}/venues",
                   "/api/weddings/{wedding_id}/parties", "/api/weddings/{wedding_id}/invitation", "/api/events/{event_id}/plan", "/api/events/{event_id}/plan.csv",
@@ -516,9 +529,11 @@ def test_shortage_is_explained_then_fixed_with_one_button():
     asha.ok("POST", f"/api/events/{eid}/layout/apply-template", json={"template": "round_table", "guestCountHint": 10})
     asha.ok("POST", f"/api/weddings/{wid}/guests/bulk", json={"guests": [{"name": f"Guest {i}", "requiresAccessibleSeat": i < 4} for i in range(35)]})
     result = plan(asha, eid)["result"]
-    assert result["status"] == "INFEASIBLE" and all(p["canAutoFix"] for p in result["problems"])
+    assert result["status"] == "INFEASIBLE" and {p["code"]: p["canAutoFix"] for p in result["problems"]} == {"NOT_ENOUGH_SEATS": True, "NOT_ENOUGH_ACCESSIBLE": False}
     assert asha.ok("GET", f"/api/events/{eid}/layout")["assignments"] == {}, "a failed plan is never saved"
     asha.ok("POST", f"/api/events/{eid}/layout/auto-fix")
+    assert plan(asha, eid)["result"]["status"] == "INFEASIBLE", "where a wheelchair fits is for the organizer to say"
+    mark_wheelchair_chairs(asha, eid, 4)
     assert plan(asha, eid)["result"]["assignedCount"] == 35
     asha.ok("POST", f"/api/events/{eid}/publish")
 
@@ -657,6 +672,7 @@ def test_reasons_and_rule_check_follow_the_saved_room():
     asha.ok("POST", f"/api/events/{eid}/layout/apply-template", json={"template": "round_table", "guestCountHint": 60})
     before = asha.ok("GET", f"/api/events/{eid}/why/{gid}")
     assert not before["seated"] and "no chair yet" in before["summary"]
+    mark_wheelchair_chairs(asha, eid)
     assert plan(asha, eid)["status"] == "SUCCEEDED"
     told = asha.ok("GET", f"/api/events/{eid}/why/{gid}")
     assert told["seated"] and "Ravi" in told["summary"] and all(r["ok"] for r in told["reasons"])

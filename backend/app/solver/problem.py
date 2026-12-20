@@ -1,5 +1,8 @@
 """Turns a guest list and a room into a small seating problem.
 
+What is mandatory becomes a limit that no plan may cross. Every preference belongs to one priority, and the priorities are
+solved one after the other (see `Problem.stages`), so a hundred low wishes can never outweigh a single high one.
+
 The key idea: guests who are identical as far as the rules go (same family, same needs) are counted
 together instead of being modelled one by one, and tables are filled before chairs are chosen.
 400 guests and 400 chairs would be 160,000 yes/no questions; this is about 18,000 small ones.
@@ -9,16 +12,24 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
-from ..models import Event, Guest, Layout, LayoutObject, OptimizationRequest
+from ..models import Constraint, Event, Guest, Layout, LayoutObject, OptimizationRequest
 from .changes import may_move
+from .constraints import AREA, collect, good_tables, welcome
 from .places import Places
-from .rules import OwnRule, capacity_of, custom_rule_targets, family_key, guests_to_seat, host_families, kept_tables, needs_restroom, own_rules, separated_pairs, status_for
+from .rules import OwnRule, capacity_of, family_key, guests_to_seat, host_families, needs_restroom, own_rules, status_for
 
 LEVEL = {"off": 0.0, "low": 0.4, "normal": 1.0, "high": 2.5}
 MUST = 1_000_000  # leaving someone without a chair is never worth it
 COUNTS = Dict[Tuple[int, int], int]  # (group, table) -> how many people
+TIERS = {"HIGH": "High priority", "MEDIUM": "Medium priority", "LOW": "Low priority"}
+STAY = "Seated guests stay where they are"
+# Inside one priority: what one broken preference counts. Splitting a family counts 4 for each of its members, so two
+# people who would like the stage do not take a family of four apart.
+PER_MEMBER, PER_PAIR, PER_PERSON = 4, 2, 1
+EXTRA = {"HIGH": 120, "MEDIUM": 45, "LOW": 15}  # among equally good plans, for wishes `seat_cost` does not know
+Bad = FrozenSet[int]  # tables that are not right for somebody
 
 
 @dataclass
@@ -34,9 +45,46 @@ class Group:
     entrance: bool  # the organizer asked for a place near it
     stage: bool
     own: Tuple[Tuple[int, int], ...]  # (number of an own rule, which of its two sides these people are on)
+    links: Tuple[Tuple[int, int], ...]  # (number of a Link, which of its two sides)
+    forbidden: Bad                      # tables they must not sit at
+    wants: Tuple[Tuple[str, str, Bad, int], ...]  # (priority, whose preference it is, the tables that break it, how often)
+    extra: Tuple[Tuple[Bad, int], ...]  # (tables, cost), only to choose between equally good plans
+    because: Tuple[Tuple[str, Bad], ...]  # which requirement forbids which tables; filled in to explain a conflict
     keep: int  # what it costs to move one of them to another table
     members: List[str]
     only_table: int = -1  # the holder of a reserved chair sits at that table
+
+
+@dataclass
+class Link:
+    """Two sides that should share a table, or must or should not."""
+
+    cid: str
+    kind: str  # together | apart
+    hard: bool
+    tier: str
+    side: str
+    cost: int  # among equally good plans
+    a: List[int] = field(default_factory=list)  # groups
+    b: List[int] = field(default_factory=list)
+
+
+@dataclass
+class Stage:
+    """One step of the optimisation. What it reaches is fixed before the next one starts."""
+
+    kind: str  # seats | care | tier | keep | comfort
+    label: str
+    tier: str = ""
+    side: str = ""  # guests | organizer | "" for both
+
+
+@dataclass
+class FamilyWish:
+    cid: str
+    hard: bool
+    tier: str
+    side: str
 
 
 @dataclass
@@ -48,8 +96,9 @@ class Problem:
     places: Places
     groups: List[Group]
     families: Dict[str, List[int]]
-    foes: Set[Tuple[int, int]]
-    friends: Set[Tuple[int, int]]
+    foes: Dict[Tuple[int, int], str]      # two groups of one person who must not share a table -> which requirement says so
+    links: List[Link]
+    family_wish: Dict[str, FamilyWish]    # only families who registered together or whom the organizer put together
     pinned: Dict[str, str]                # guestId -> reserved seatId
     blocked: Set[str]                     # chairs held for someone who is not being seated yet
     before: Dict[str, str]                # guestId -> seatId in the current plan
@@ -58,10 +107,9 @@ class Problem:
     target: int
     loose: Dict[str, float] = field(default_factory=dict)  # guests who were changed since the last plan, and their families
     own: List[OwnRule] = field(default_factory=list)
-    kept: Dict[int, Set[int]] = field(default_factory=dict)  # table -> the own rules that keep it for somebody
-    custom_near: Dict[int, List[Tuple[str, int]]] = field(default_factory=dict)  # group -> [(place, weight)]
-    custom_avoid: Dict[int, Set[int]] = field(default_factory=dict)  # group -> table indices to avoid
-    custom_keep_tables: Dict[int, Set[int]] = field(default_factory=dict)  # table -> group indices allowed
+    move: int = 0          # the full cost of moving somebody who was not changed
+    keep_level: str = "normal"
+    tie_break: str = "balanced"
     comfort: List[List[int]] = field(default_factory=list)  # [group][table] -> cost of one person sitting there
     foes_of: Dict[int, Set[int]] = field(default_factory=lambda: defaultdict(set))
 
@@ -69,8 +117,65 @@ class Problem:
     def missing(self, counts: COUNTS, c: int) -> int:
         return len(self.groups[c].members) - sum(counts.get((c, t), 0) for t in range(len(self.tables)))
 
+    def stages(self) -> List[Stage]:
+        """The order of the optimisation. Being moved is something seated guests notice, so staying put is itself a preference:
+        the organizer's "keep seats" setting says whether it comes before the high priority, after it, or last."""
+        sides = {"guests": ("guests", "organizer"), "organizer": ("organizer", "guests")}.get(self.tie_break, ("",))
+        of = {"guests": " of guests", "organizer": " of the organizer", "": ""}
+        tiers = {t: [Stage("tier", TIERS[t] + of[s], t, s) for s in sides] for t in TIERS}
+        stay = [Stage("keep", STAY)] if self.move and self.before else []
+        return [
+            Stage("seats", "A chair for everyone"), Stage("care", "Children with an adult, wheelchair users near the entrance and helped"),
+            *(stay if self.keep_level == "high" else []), *tiers["HIGH"], *(stay if self.keep_level == "normal" else []),
+            *tiers["MEDIUM"], *tiers["LOW"], *(stay if self.keep_level == "low" else []), Stage("comfort", "Best places among equally good plans"),
+        ]
+
+    def tables_used(self, counts: COUNTS, members: List[int]) -> int:
+        return sum(any(counts.get((c, t), 0) for c in members) for t in range(len(self.tables)))
+
+    def shared(self, counts: COUNTS, link: Link) -> List[int]:
+        return [t for t in range(len(self.tables)) if any(counts.get((c, t), 0) for c in link.a) and any(counts.get((c, t), 0) for c in link.b)]
+
+    def unmet(self, counts: COUNTS, link: Link) -> int:
+        """Together: 1 when they share no table. Apart: the number of tables they share."""
+        n = len(self.shared(counts, link))
+        return n if link.kind == "apart" else int(n == 0)
+
+    def measure(self, counts: COUNTS, s: Stage) -> int:
+        """How much is left undone at one step, 0 is perfect. The model in model.py minimises exactly this."""
+        if s.kind == "seats":
+            return sum(self.missing(counts, c) for c in range(len(self.groups)))
+        if s.kind == "comfort":
+            return self.cost(counts)
+        if s.kind == "keep":
+            return sum(was - min(was, counts.get((c, t), 0)) for c, g in enumerate(self.groups) if g.keep == self.move for t, was in self.was_at(c).items())
+        total = sum(k * n for (c, t), n in counts.items() if n for tier, side, bad, k in self.groups[c].wants if t in bad and self._in(s, tier, side))
+        if s.kind == "care":
+            for members in self.families.values():
+                kids, adults, wheel, helpers = self.roles(members)
+                for needy, carers in ((kids, adults), (wheel, helpers)):
+                    if needy and carers:
+                        total += sum(counts.get((c, t), 0) for t in range(len(self.tables)) if not any(counts.get((a, t), 0) for a in carers) for c in needy)
+            return total
+        for f, w in self.family_wish.items():
+            if not w.hard and self._in(s, w.tier, w.side) and f in self.families:
+                total += PER_MEMBER * self.size(self.families[f]) * max(0, self.tables_used(counts, self.families[f]) - 1)
+        return total + sum(PER_PAIR * self.unmet(counts, link) for link in self.links if not link.hard and self._in(s, link.tier, link.side))
+
+    @staticmethod
+    def _in(s: Stage, tier: str, side: str) -> bool:
+        return tier == (s.tier or "CARE") and s.side in ("", side)
+
+    def allowed(self, counts: COUNTS) -> bool:
+        """Does this plan keep everything that is mandatory? (Table sizes and forbidden tables hold by construction.)"""
+        return (
+            all(self.tables_used(counts, self.families[f]) <= 1 for f, w in self.family_wish.items() if w.hard and f in self.families)
+            and not any(self.unmet(counts, link) for link in self.links if link.hard)
+            and all(self.may_sit(c, t) for (c, t), n in counts.items() if n)
+        )
+
     def cost(self, counts: COUNTS) -> int:
-        """Lower is better. Exactly the objective the optimizer minimises."""
+        """The last step: the fine differences between plans that are equally good so far."""
         w, total, T = self.weight, 0, range(len(self.tables))
         at = lambda c, t: counts.get((c, t), 0)  # noqa: E731
         for c, g in enumerate(self.groups):
@@ -89,28 +194,15 @@ class Problem:
                     total += w["alone"] * sum(at(c, t) for c in kids)
                 if helpers and wheel and not any(at(c, t) for c in helpers):
                     total += w["alone"] * sum(at(c, t) for c in wheel)
-        for i, r in enumerate(self.own):
-            if r.rule.kind == "together" and (sides := self.sides(i)):
-                total += w["together"] * (not any(all(any(at(c, t) for c in side) for side in sides) for t in T))
-        for a, b in self.friends:
-            total += w["friends"] * (1 - sum(min(at(a, t), at(b, t)) for t in T))
+        total += sum(link.cost * self.unmet(counts, link) for link in self.links if not link.hard)
         return total
-
-    def sides(self, i: int) -> Optional[Tuple[List[int], List[int]]]:
-        """The groups on each side of one of the organizer's own rules. None when one side is empty."""
-        a, b = ([c for c, g in enumerate(self.groups) if (i, side) in g.own] for side in (0, 1))
-        return (a, b) if a and b else None
 
     def may_sit(self, c: int, t: int) -> bool:
         """Is this table free for them, or kept for somebody else?"""
         g = self.groups[c]
         if g.only_table >= 0:
             return g.only_table == t
-        if c in self.custom_avoid and t in self.custom_avoid[c]:
-            return False
-        if t in self.custom_keep_tables and c not in self.custom_keep_tables[t]:
-            return False
-        return t not in self.kept or any((i, 0) in g.own for i in self.kept[t])
+        return t not in g.forbidden
 
     def seat_cost(self, g: Group, t: int) -> int:
         """What it costs to put one person of this group at this table (rules 6, 11, 13 to 17 and 19)."""
@@ -136,9 +228,6 @@ class Problem:
         for i, side in g.own:
             if self.own[i].rule.kind == "near" and (near := at.near(self.own[i].rule.place or "", t, g.accessible)):
                 cost += w["own"] * (near[0] / 2 + 5 * (not near[2]))
-        theirs = [table for table, keepers in self.kept.items() if any((i, 0) in g.own for i in keepers)]
-        if theirs and t not in theirs:
-            cost += w["kept"]
         if g.elder or g.accessible:
             cost += w["calm"] * at.busy_share[t]
         if g.child:
@@ -162,7 +251,76 @@ class Problem:
         return [c for c in members if g[c].child], adults, [c for c in members if g[c].accessible], [c for c in adults if not g[c].accessible]
 
 
-def build(layout: Layout, guests: List[Guest], event: Event, req: OptimizationRequest) -> Problem:
+@dataclass
+class _Asks:
+    """What the requirements say about the tables for one guest."""
+
+    forbidden: Dict[str, Bad] = field(default_factory=dict)
+    wants: Dict[Tuple[str, str, Bad], int] = field(default_factory=lambda: defaultdict(int))
+    extra: Dict[Bad, int] = field(default_factory=lambda: defaultdict(int))
+
+    def as_key(self, explain: bool) -> tuple:
+        order = lambda x: (*(y for y in x if isinstance(y, str)), sorted(next(y for y in x if isinstance(y, frozenset))))  # noqa: E731
+        return (
+            frozenset().union(*self.forbidden.values()), tuple((*k, self.wants[k]) for k in sorted(self.wants, key=order)),
+            tuple((k, self.extra[k]) for k in sorted(self.extra, key=sorted)), tuple(sorted(self.forbidden.items(), key=order)) if explain else (),
+        )
+
+
+def _asks(cons: List[Constraint], places: Places, people: Dict[str, Guest]) -> Dict[str, _Asks]:
+    out: Dict[str, _Asks] = defaultdict(_Asks)
+    every = frozenset(range(len(places.tables)))
+    kept = {True: welcome((c for c in cons if c.hard), places), False: welcome(cons, places)}
+    for c in cons:
+        side = "organizer" if c.source in ("organizer_rule", "global") else "guests"
+        tier = "CARE" if c.ref == "general:wheelchair-entrance" else c.priority or ""
+        known = not c.ref.startswith("custom:") and ":custom:" not in c.ref and c.category in ("near", "easy_walk", "warm")  # to seat_cost
+        if c.category == "table_kept":
+            if c.tableId not in places.index:
+                continue
+            mine = places.index[c.tableId]
+            about, bad_for = [i for i in people if i not in kept[c.hard][mine]], lambda i, mine=mine: frozenset([mine])
+            for i in c.guestIds:
+                if i in people:  # they need not sit there, but it is the natural place for them
+                    out[i].extra[every - {mine}] = 15
+        elif c.category in AREA:
+            good = {w: good_tables(c, places, w) for w in (False, True)}
+            about = [i for i in c.guestIds if i in people and good[people[i].requiresAccessibleSeat] is not None]
+            bad_for = lambda i, good=good: every - good[people[i].requiresAccessibleSeat]  # type: ignore[operator]  # noqa: E731
+        else:
+            continue
+        for i in about:
+            bad = bad_for(i)
+            if not bad:
+                continue
+            if c.hard:
+                out[i].forbidden[c.constraintId] = bad
+            else:
+                out[i].wants[tier, side, bad] += PER_PERSON
+                if not known:
+                    out[i].extra[bad] += EXTRA[c.priority or "LOW"]
+    return out
+
+
+def _links(cons: List[Constraint], people: Dict[str, Guest]) -> Tuple[List[Tuple[Link, Set[str], Set[str]]], Dict[Tuple[str, str], str]]:
+    """Requirements between two sides. Two single people who must be apart are kept separately: the model has a shorter way to say that."""
+    links, foes = [], {}
+    for c in cons:
+        if c.category not in ("together", "apart"):
+            continue
+        a, b = {i for i in c.guestIds if i in people}, {i for i in c.otherIds if i in people}
+        if not a or not b:
+            continue
+        if c.hard and c.category == "apart" and len(a) == len(b) == 1:
+            foes[tuple(sorted((*a, *b)))] = c.constraintId  # type: ignore[index]
+            continue
+        cost = 80 if c.ref.startswith("rule:") else 40 if c.ref.startswith("pair:") else EXTRA[c.priority or "HIGH"]
+        links.append((Link(c.constraintId, c.category, c.hard, c.priority or "", "organizer" if c.source == "organizer_rule" else "guests", cost), a, b))
+    return links, foes  # type: ignore[return-value]
+
+
+def build(layout: Layout, guests: List[Guest], event: Event, req: OptimizationRequest, explain: bool = False) -> Problem:
+    """`explain` keeps the mandatory requirements apart, to find out which of them exclude each other."""
     people = {g.guestId: g for g in guests_to_seat(guests, event)}
     everyone = {g.guestId: g for g in guests}
     places = Places(layout)
@@ -185,18 +343,12 @@ def build(layout: Layout, guests: List[Guest], event: Event, req: OptimizationRe
     cap = [min(capacity_of(o), sum(s.seatId not in blocked for s in o.seats)) for o in tables]
     acc = [sum(s.isAccessible and s.seatId not in taken for s in o.seats) for o in tables]
 
-    pairs = separated_pairs(people.values())
-    friend_pairs = {
-        tuple(sorted((g.guestId, o))) for g in people.values() for o in g.preferredCompanionIds if o in people and o != g.guestId
-    } - pairs
-    alone = {x for p in pairs | friend_pairs for x in p} | set(pinned)
-    active_custom = [r for r in event.customRules if r.enabled]
-    custom_targets = [(r, custom_rule_targets(r, people.values())) for r in active_custom]
-    for r, tgts in custom_targets:
-        if r.action in ("apart_from_guest", "near_stage", "near_entrance", "near_restroom", "reserve_table", "avoid_area"):
-            alone.update(tgts)
-            if r.action == "apart_from_guest" and r.actionTargetId in people:
-                alone.add(r.actionTargetId)
+    cons = [c for c in collect(event, guests, layout) if c.active and c.applied]
+    pins = set(pinned)
+    asks = _asks(cons, places, people)
+    links, foes = _links(cons, people)
+    paired = {x for pair in foes for x in pair} | {x for link, a, b in links if len(a) == len(b) == 1 for x in (*a, *b)}
+    alone = paired | pins
 
     before = {g: s for s, g in layout.assignments.items() if g in people and s in table_of_seat} if req.preserveExisting else {}
     p = req.priorities or event.priorities
@@ -204,8 +356,6 @@ def build(layout: Layout, guests: List[Guest], event: Event, req: OptimizationRe
     loose = may_move(layout, guests, event) if before else {}
 
     own = own_rules(event, guests)
-    kept = {places.index[oid]: {own.index(r) for r in keepers} for oid, keepers in kept_tables(own, layout).items()} if p.reserveDesignatedAreas else {}
-
     buckets: Dict[tuple, List[str]] = defaultdict(list)
     for g in people.values():
         c, elder = g.comfortPreferences, g.ageCategory == "elderly"
@@ -221,6 +371,8 @@ def build(layout: Layout, guests: List[Guest], event: Event, req: OptimizationRe
             c.preferNearEntrance,
             c.preferNearStage,
             tuple((i, side) for i, r in enumerate(own) for side, names in enumerate((r.who, r.other)) if g.guestId in names),
+            tuple((i, side) for i, (_, *both) in enumerate(links) for side, names in enumerate(both) if g.guestId in names),
+            *asks[g.guestId].as_key(explain),
             round(move * loose.get(g.guestId, 1)) if g.guestId in before else 0,
             g.guestId if g.guestId in alone else "",
         )
@@ -250,57 +402,28 @@ def build(layout: Layout, guests: List[Guest], event: Event, req: OptimizationRe
         "child": 8,
         "balance": 2,
     }
+    for i, (link, a, b) in enumerate(links):
+        link.a, link.b = ([c for c, g in enumerate(groups) if (i, side) in g.links] for side in (0, 1))
     average = math.ceil(len(people) / max(1, len(tables)))
     problem = Problem(
         guests=people, tables=tables, cap=cap, acc=acc, places=places,
         groups=groups, families=dict(families),
-        foes={tuple(sorted((group_of[a], group_of[b]))) for a, b in pairs},  # type: ignore[misc]
-        friends={tuple(sorted((group_of[a], group_of[b]))) for a, b in friend_pairs},  # type: ignore[misc]
+        foes={tuple(sorted((group_of[a], group_of[b]))): cid for (a, b), cid in foes.items()},  # type: ignore[misc]
+        links=[link for link, _, _ in links], move=move, keep_level=p.keepSeats, tie_break=p.tieBreak,
+        family_wish={c.familyGroupId: FamilyWish(c.constraintId, c.hard, c.priority or "", "guests") for c in cons if c.category == "family" and c.familyGroupId},
         pinned=pinned, blocked=blocked, before=before, table_before={g: table_of_seat[s] for g, s in before.items()},
-        weight=weight, loose=loose, own=own, kept=kept, target=max(average, math.ceil(0.7 * max(cap, default=1))),
+        weight=weight, loose=loose, own=own, target=max(average, math.ceil(0.7 * max(cap, default=1))),
     )
-    # Apply interpretable enabled custom organiser rules
-    prio_w = {"must": 120, "high": 24, "normal": 10, "low": 4}
-    for r, tgts in custom_targets:
-        if r.action == "apart_from_guest" and r.actionTargetId in group_of:
-            other_c = group_of[r.actionTargetId]
-            for gid in tgts:
-                if gid in group_of and group_of[gid] != other_c:
-                    a, b = sorted((group_of[gid], other_c))
-                    problem.foes.add((a, b))
-        elif r.action == "reserve_table" and r.actionTargetId in places.index and p.reserveDesignatedAreas:
-            t_idx = places.index[r.actionTargetId]
-            allowed_cs = {group_of[gid] for gid in tgts if gid in group_of}
-            if allowed_cs:
-                problem.custom_keep_tables.setdefault(t_idx, set()).update(allowed_cs)
-        elif r.action == "avoid_area" and r.actionTargetId in places.index and p.avoidRestrictedAreas:
-            t_idx = places.index[r.actionTargetId]
-            for gid in tgts:
-                if gid in group_of:
-                    problem.custom_avoid.setdefault(group_of[gid], set()).add(t_idx)
-        elif r.action in ("near_stage", "near_entrance", "near_restroom"):
-            place = r.action.removeprefix("near_")
-            for gid in tgts:
-                if gid in group_of:
-                    problem.custom_near.setdefault(group_of[gid], []).append((place, prio_w.get(r.priority, 10)))
-
-    def custom_cost(c: int, t: int) -> int:
-        base = problem.seat_cost(groups[c], t)
-        for place, pw in problem.custom_near.get(c, ()):
-            if near := places.near(place, t, groups[c].accessible):
-                base += round(pw * (near[0] / 2 + 5 * (not near[2])))
-        return base
-
-    problem.comfort = [[custom_cost(c, t) for t in range(len(tables))] for c in range(len(groups))]
+    problem.comfort = [[problem.seat_cost(g, t) + sum(cost for bad, cost in g.extra if t in bad) for t in range(len(tables))] for g in groups]
     for a, b in problem.foes:
         problem.foes_of[a].add(b)
         problem.foes_of[b].add(a)
-    for i, r in enumerate(own):
-        if r.rule.kind == "apart" and (sides := problem.sides(i)):
-            for a in sides[0]:
-                problem.foes_of[a].update(sides[1])
-            for b in sides[1]:
-                problem.foes_of[b].update(sides[0])
+    for link in problem.links:
+        if link.kind == "apart" and link.hard:
+            for x in link.a:
+                problem.foes_of[x].update(link.b)
+            for x in link.b:
+                problem.foes_of[x].update(link.a)
     return problem
 
 
@@ -343,24 +466,28 @@ def starting_plan(p: Problem) -> COUNTS:
             and all(p.may_sit(c, t) for c in need)
         )
 
-    partners: Dict[int, Set[int]] = defaultdict(set)  # families who should share a table
-    for i, r in enumerate(p.own):
-        if r.rule.kind == "together" and (sides := p.sides(i)):
-            for side, others in (sides, sides[::-1]):
+    partners: Dict[int, Dict[int, int]] = defaultdict(dict)  # who should share a table, and how much it matters
+    for link in p.links:
+        if link.kind == "together":
+            worth = 100_000 if link.hard else {"HIGH": 200, "MEDIUM": p.weight["together"], "LOW": 30}[link.tier]
+            for side, others in ((link.a, link.b), (link.b, link.a)):
                 for c in side:
-                    partners[c].update(others)
+                    partners[c].update({o: worth for o in others})
 
     def rank(need: Dict[int, int], t: int, members: List[int]) -> tuple:
         with_family = any(c in here[t] for c in members)
         comfort = sum(k * p.comfort[c][t] for c, k in need.items())
-        if any(partners[c] & here[t] for c in need):
-            comfort -= p.weight["together"]
+        comfort += sum(k * worth[tier] for c, k in need.items() for tier, _, bad, _ in p.groups[c].wants if t in bad)
+        comfort -= max((partners[c][o] for c in need for o in partners[c].keys() & here[t]), default=0)
         wastes_access = aroom[t] > 0 and not any(p.groups[c].accessible for c in need)
         return (not with_family, comfort, wastes_access, room[t])
 
+    worth = {"CARE": 0, "HIGH": 60, "MEDIUM": 0, "LOW": 0}  # what the priorities add to the costs above
+    one_table = {f for f, w in p.family_wish.items() if w.hard}
+
     def urgency(members: List[int]) -> tuple:
         mine = [p.groups[c] for c in members]
-        return (not any(g.accessible for g in mine), not any(g.restroom for g in mine), not any(g.own for g in mine), not any(g.host for g in mine), not any(g.elder for g in mine), -sum(left[c] for c in members))
+        return (not any(g.forbidden for g in mine), mine[0].family not in one_table, not any(g.accessible for g in mine), not any(g.restroom for g in mine), not any(g.own for g in mine), not any(g.host for g in mine), not any(g.elder for g in mine), -sum(left[c] for c in members))
 
     def next_at(t: int, members: List[int], need: Dict[int, int]) -> Optional[int]:
         """Who of a divided family joins those already at this table: someone to help, then those who need care.

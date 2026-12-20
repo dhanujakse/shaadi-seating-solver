@@ -31,12 +31,18 @@ export interface EventItem {
   priorities?: Priorities; rules?: SeatRule[]; customRules?: CustomOrganiserRule[]; rulesCheckedAt?: string;
 }
 
+/** must is mandatory, the others are wishes. They are served in this order, and a lower one never wins over a higher one. */
+export type Importance = 'must' | 'high' | 'medium' | 'low';
+export type WishKey = 'warm' | 'family' | 'nearStage' | 'nearEntrance' | 'nearRestroom' | 'quiet';
+/** What guests may ask for themselves. Left out means: not answered. */
+export interface GuestWishes { nearStage?: boolean | null; nearEntrance?: boolean | null; nearRestroom?: boolean | null; quiet?: boolean | null; importance?: Partial<Record<WishKey, Importance>> }
+
 export type Place = 'stage' | 'entrance' | 'restroom';
 /** A whole group, such as "Friends" or CLOSE_FAMILY, or one family. */
 export interface RuleSide { kind: 'group' | 'family'; value: string }
 export const CLOSE_FAMILY = '@close';
 /** A rule the organizer adds. near and together are tried, apart and table always hold. */
-export interface SeatRule { ruleId: string; kind: 'near' | 'together' | 'apart' | 'table'; who: RuleSide; other?: RuleSide | null; place?: Place | null; tableId?: string | null }
+export interface SeatRule { ruleId: string; kind: 'near' | 'together' | 'apart' | 'table'; who: RuleSide; other?: RuleSide | null; place?: Place | null; tableId?: string | null; importance?: Importance | null; enabled?: boolean }
 
 export interface CustomOrganiserRule {
   ruleId: string;
@@ -44,7 +50,7 @@ export interface CustomOrganiserRule {
   description: string;
   targetType: 'guest' | 'group' | 'family' | 'vip' | 'elderly';
   targetValue: string;
-  action: 'near_stage' | 'near_entrance' | 'near_restroom' | 'reserve_table' | 'apart_from_guest' | 'avoid_area' | 'custom';
+  action: 'near_stage' | 'near_entrance' | 'near_restroom' | 'quiet' | 'sit_at_table' | 'reserve_table' | 'apart_from_guest' | 'avoid_area' | 'custom';
   actionTargetId?: string | null;
   priority: 'must' | 'high' | 'normal' | 'low';
   enabled: boolean;
@@ -54,6 +60,10 @@ export interface CustomConstraint {
   constraintId: string;
   text: string;
   resolved: boolean;
+  action?: 'near_stage' | 'near_entrance' | 'near_restroom' | 'quiet' | 'warm' | 'sit_at_table' | 'avoid_table' | 'with_guest' | 'apart_from_guest' | null;
+  targetId?: string | null;
+  eventId?: string | null;
+  importance?: Importance | null;
 }
 
 export interface ParkingCapacity { car: number; twoWheeler: number; bus: number; van: number; accessible: number; vip: number; valet: number; overflow: number }
@@ -66,8 +76,8 @@ export interface Venue {
 export interface Guest {
   guestId: string; weddingId: string; partyId: string | null; name: string; phone: string | null; familyGroupId: string | null;
   familyGroupName: string | null; category: string; relationship: string | null; ageCategory: Age | null; gender: Gender | null;
-  isCloseFamily: boolean; requiresAccessibleSeat: boolean; accessibilityNotes: string | null; comfortPreferences: { preferSheltered: boolean; preferShortWalk: boolean; preferNearIndoor: boolean; preferNearRestroom?: boolean; preferNearEntrance?: boolean; preferNearStage?: boolean };
-  incompatibleGuestIds: string[]; preferredCompanionIds: string[]; customConstraints?: CustomConstraint[];
+  isCloseFamily: boolean; requiresAccessibleSeat: boolean; accessibilityNotes: string | null; comfortPreferences: { preferSheltered: boolean; preferShortWalk: boolean; preferNearIndoor: boolean; preferNearRestroom?: boolean; preferNearEntrance?: boolean; preferNearStage?: boolean; preferQuiet?: boolean };
+  incompatibleGuestIds: string[]; preferredCompanionIds: string[]; customConstraints?: CustomConstraint[]; importance?: Record<string, Importance>;
   attendance: Record<string, { attendingStatus: Answer; vehicleMode: VehicleMode | null; seatingNotes: string | null }>;
 }
 
@@ -89,7 +99,7 @@ export interface Attendee {
 }
 export interface FamilyReply {
   attending: boolean; eventIds: string[]; contactPhone: string | null; attendees: Attendee[]; vehicle: PartyVehicle;
-  preferences: { warmZone: boolean; familyTogether: boolean }; separationRequest: string | null;
+  preferences: { warmZone: boolean; familyTogether: boolean } & GuestWishes; separationRequest: string | null;
 }
 export interface PublicWedding { coupleNames: string; startDate: string; endDate: string; message: string | null }
 export interface PublicEvent { eventId: string; name: string; date: string; startTime: string; endTime: string; venue: { name: string; address: string | null } | null }
@@ -119,10 +129,24 @@ export interface PlanStatus {
   reminderState?: 'none' | 'required' | 'ignored' | 'deleted';
   reminderMessage?: string | null;
   unappliedCount?: number;
+  needsCorrection?: boolean; // the seats are kept, but they break something mandatory
 }
 interface Moved { guestId: string; name: string; fromTable: string; toTable: string }
 export interface OptimizationAssignment { seatId: string; seatLabel: string; objectId: string; objectLabel: string; guestId: string; guestName: string; familyGroupName?: string | null }
+/** One entry of the list of everything that decides where people sit. */
+export interface Requirement {
+  constraintId: string; ref: string; source: 'organizer' | 'list' | 'qr' | 'reply' | 'organizer_rule' | 'global' | 'venue'; category: string; description: string;
+  type: 'HARD' | 'SOFT'; priority: 'HIGH' | 'MEDIUM' | 'LOW' | null; priorityChosen: boolean; guestIds: string[]; applied: boolean; verified: boolean; active: boolean;
+}
+export interface RequirementConflict { code: string; message: string; suggestion: string; constraintIds: string[]; guests: string[]; tables: string[] }
+export interface RequirementList { constraints: Requirement[]; review: { ready: boolean; conflicts: RequirementConflict[]; incomplete: string[]; needsReview: string[]; noPriority: number } }
+export interface PriorityResult { satisfied: number; unsatisfied: number; missed: { constraintId: string; description: string; source: string; guests: string[]; reason: string }[] }
+export interface PlanReport {
+  summary: string; hardChecked: number; hardSatisfied: number; hardConflicts: RequirementConflict[]; high: PriorityResult; medium: PriorityResult; low: PriorityResult;
+  moves: (Moved & { reason: string })[]; incomplete: string[]; needsReview: string[]; provenBest: boolean; seatsHeld?: boolean;
+}
 export interface PlanResult {
+  resultId: string; report?: PlanReport | null;
   status: 'OPTIMAL' | 'FEASIBLE' | 'INFEASIBLE' | 'UNKNOWN'; problems: Problem[]; movedGuests: Moved[]; newlySeated: Moved[]; stillOpen: string[];
   explanations: string[]; totalGuests: number; assignedCount: number; guestsMovedCount: number; solveDurationMs: number;
   assignments?: OptimizationAssignment[];
@@ -142,6 +166,8 @@ export interface Priorities {
   reserveDesignatedAreas?: boolean;
   respectCapacity?: boolean;
   avoidRestrictedAreas?: boolean;
+  defaultWish?: 'high' | 'medium' | 'low';
+  tieBreak?: 'balanced' | 'guests' | 'organizer';
 }
 
 export interface Vehicles { cars: number; twoWheelers: number; buses: number; vans: number; accessibleNeeded: number; vipNeeded: number }

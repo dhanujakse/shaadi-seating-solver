@@ -6,11 +6,12 @@ import AddList from '../components/AddList';
 import { useWorkspace } from '../components/AppShell';
 import { Badge, Button, Check, Choice, Empty, Input, Loading, Modal, Notice, PageTitle, Select, useTalk } from '../components/kit';
 import Character from '../components/Character';
+import { HowMuch } from '../components/Importance';
 import ListedTwice from '../components/ListedTwice';
 import SeatsBar from '../components/SeatsBar';
 import { AGES, ANSWERS, GENDERS, count, niceDate, niceDays, niceTime, shareOrigin, simpleAnswer, useAction, useLoad } from '../lib';
 import { kindOf, uid } from '../room';
-import type { Age, Answer, CustomConstraint, Gender, Guest } from '../types';
+import type { Age, Answer, CustomConstraint, Gender, Guest, Importance, Room } from '../types';
 
 function formatWhatsAppNumber(raw: string): string | null {
   const digits = raw.replace(/\D/g, '').replace(/^00/, '');
@@ -23,7 +24,7 @@ function formatWhatsAppNumber(raw: string): string | null {
 
 type Form = {
   guestId?: string; name: string; familyGroupName: string; category: string; ageCategory: Age; gender: Gender | null; closeFamily: boolean; phone: string; requiresAccessibleSeat: boolean;
-  warm: boolean; restroom: boolean; entrance: boolean; stage: boolean; apart: string[]; together: string[]; answers: Answers;
+  warm: boolean; restroom: boolean; entrance: boolean; stage: boolean; quiet: boolean; importance: Record<string, Importance>; apart: string[]; together: string[]; answers: Answers;
   preferFamilyGroup: boolean; familyMembers: string[]; customConstraints: CustomConstraint[];
 };
 
@@ -65,7 +66,7 @@ export default function Guests() {
 
   const emptyForm = (): Form => ({
     name: '', familyGroupName: '', category: 'Family', ageCategory: 'adult', gender: null, closeFamily: false, phone: '',
-    requiresAccessibleSeat: false, warm: false, restroom: false, entrance: false, stage: false, apart: [], together: [],
+    requiresAccessibleSeat: false, warm: false, restroom: false, entrance: false, stage: false, quiet: false, importance: {}, apart: [], together: [],
     answers: Object.fromEntries(events.map(({ event }) => [event.eventId, 'confirmed'])),
     preferFamilyGroup: false, familyMembers: [], customConstraints: [],
   });
@@ -73,7 +74,9 @@ export default function Guests() {
   const asForm = (g: Guest): Form => ({
     guestId: g.guestId, name: g.name, familyGroupName: g.familyGroupName ?? '', category: g.category, ageCategory: g.ageCategory ?? 'adult', gender: g.gender, closeFamily: g.isCloseFamily, phone: g.phone ?? '',
     requiresAccessibleSeat: g.requiresAccessibleSeat, warm: g.comfortPreferences.preferSheltered, restroom: !!g.comfortPreferences.preferNearRestroom,
-    entrance: !!g.comfortPreferences.preferNearEntrance || (g.comfortPreferences.preferShortWalk && g.ageCategory !== 'elderly'), stage: !!g.comfortPreferences.preferNearStage,
+    entrance: !!g.comfortPreferences.preferNearEntrance || (g.comfortPreferences.preferShortWalk && g.ageCategory !== 'elderly'), stage: !!g.comfortPreferences.preferNearStage, quiet: !!g.comfortPreferences.preferQuiet,
+    // What was said on the other person's card about the two of them counts as well
+    importance: { ...Object.fromEntries((data ?? []).flatMap((o) => ['with', 'apart'].flatMap((w) => (o.importance?.[`${w}:${g.guestId}`] ? [[`${w}:${o.guestId}`, o.importance[`${w}:${g.guestId}`]]] : [])))), ...g.importance },
     // The rule counts whichever of the two people it was written on, so show both
     apart: (data ?? []).filter((o) => g.incompatibleGuestIds.includes(o.guestId) || o.incompatibleGuestIds.includes(g.guestId)).map((o) => o.guestId),
     together: (data ?? []).filter((o) => g.preferredCompanionIds.includes(o.guestId) || o.preferredCompanionIds.includes(g.guestId)).map((o) => o.guestId),
@@ -86,6 +89,10 @@ export default function Guests() {
   const form = draft ?? (linked ? asForm(linked) : null);
   const close = () => { setDraft(null); setSavedNotice(null); setShowCustomInput(false); setCustomDraft(''); setEditingConstraintId(null); if (params.has('guest')) setParams({}, { replace: true }); };
   const set = (changes: Partial<Form>) => form && (setSavedNotice(null), setDraft({ ...form, ...changes }));
+
+  const matter = (key: string, about: string, unset?: string) => form && (
+    <HowMuch about={about} unset={unset} value={form.importance[key]} onChange={(v) => { const { [key]: _, ...rest } = form.importance; set({ importance: v ? { ...rest, [key]: v } : rest }); }} />
+  );
 
   if (error && !data) return <Notice tone="bad" action={<Button size="sm" variant="secondary" onClick={reloadHere}>Try again</Button>}>{error}</Notice>;
   if (!data) return <Loading />;
@@ -112,7 +119,8 @@ export default function Guests() {
     const body: GuestInput = {
       name: form.name.trim(), familyGroupId: nextGroupId, familyGroupName: form.familyGroupName.trim() || null, category: form.category, ageCategory: form.ageCategory, gender: form.gender, isCloseFamily: form.closeFamily, phone: form.phone.trim() || null,
       requiresAccessibleSeat: form.requiresAccessibleSeat, incompatibleGuestIds: form.apart, preferredCompanionIds: form.together, customConstraints: form.customConstraints,
-      comfortPreferences: { preferNearIndoor: false, ...old?.comfortPreferences, preferSheltered: form.warm, preferShortWalk: form.ageCategory === 'elderly' && !!old?.comfortPreferences.preferShortWalk, preferNearRestroom: form.restroom, preferNearEntrance: form.entrance, preferNearStage: form.stage },
+      comfortPreferences: { preferNearIndoor: false, ...old?.comfortPreferences, preferSheltered: form.warm, preferShortWalk: form.ageCategory === 'elderly' && !!old?.comfortPreferences.preferShortWalk, preferNearRestroom: form.restroom, preferNearEntrance: form.entrance, preferNearStage: form.stage, preferQuiet: form.quiet },
+      importance: form.importance,
     };
     let allowDuplicate = false;
     let created: Guest | null = null;
@@ -159,7 +167,9 @@ export default function Guests() {
         for (const o of data) {
           const apart = o.incompatibleGuestIds.includes(old.guestId) && !form.apart.includes(o.guestId);
           const together = o.preferredCompanionIds.includes(old.guestId) && !form.together.includes(o.guestId);
-          if (apart || together) await api.updateGuest(o.guestId, { ...(apart && { incompatibleGuestIds: not(o.incompatibleGuestIds) }), ...(together && { preferredCompanionIds: not(o.preferredCompanionIds) }) });
+          const about = [`with:${old.guestId}`, `apart:${old.guestId}`];
+          const said = about.some((k) => o.importance?.[k]); // how much it matters is kept on this card from now on
+          if (apart || together || said) await api.updateGuest(o.guestId, { ...(apart && { incompatibleGuestIds: not(o.incompatibleGuestIds) }), ...(together && { preferredCompanionIds: not(o.preferredCompanionIds) }), ...(said && { importance: Object.fromEntries(Object.entries(o.importance ?? {}).filter(([k]) => !about.includes(k))) }) });
         }
         for (const [event, status] of Object.entries(form.answers)) if (status !== simpleAnswer(old.attendance[event]?.attendingStatus)) await api.setAnswers(event, [old.guestId], status);
       }
@@ -246,7 +256,7 @@ export default function Guests() {
                       {g.ageCategory && g.ageCategory !== 'adult' && <Badge>{kindOf(g)}</Badge>}
                       {g.isCloseFamily && <Badge>Close family</Badge>}
                       {g.requiresAccessibleSeat && <Badge tone="info">Wheelchair seat</Badge>}
-                      {(g.customConstraints ?? []).map((cc) => <Badge key={cc.constraintId} tone={cc.resolved ? 'good' : 'wait'}>Custom: {cc.text}</Badge>)}
+                      {(g.customConstraints ?? []).map((cc) => <Badge key={cc.constraintId} tone={cc.resolved || cc.action ? 'good' : 'wait'}>{cc.text}</Badge>)}
                       {seatChange.has(g.guestId) && <span title={seatChange.get(g.guestId)}><Badge tone="wait">Seat needs to change</Badge></span>}
                     </p>
                   </div>
@@ -291,6 +301,7 @@ export default function Guests() {
                     not={form.apart}
                     onChange={(familyMembers) => set({ familyMembers })}
                   />
+                  {form.familyMembers.length > 0 && <div className="mt-2 flex items-center gap-2 text-sm">How important is it? {matter('family', 'sitting with the family')}</div>}
                 </div>
               )}
             </div>
@@ -300,24 +311,31 @@ export default function Guests() {
             <div>
               <Check label="Needs a wheelchair-friendly seat" checked={form.requiresAccessibleSeat} onChange={(e) => set({ requiresAccessibleSeat: e.target.checked })} />
               <Check label="Close family of the couple" hint="Their whole family sits near the stage." checked={form.closeFamily} onChange={(e) => set({ closeFamily: e.target.checked })} />
-              <Check label="Would like a warm seat" checked={form.warm} onChange={(e) => set({ warm: e.target.checked })} />
-              <Check label="Should sit near a restroom" hint="Not needed for wheelchair users: it already counts for them." checked={form.restroom} onChange={(e) => set({ restroom: e.target.checked })} />
-              <Check label="Should sit near the entrance" checked={form.entrance} onChange={(e) => set({ entrance: e.target.checked })} />
-              <Check label="Should sit near the stage" checked={form.stage} onChange={(e) => set({ stage: e.target.checked })} />
+              {([
+                ['warm', 'warm', 'Would like a warm seat'], ['restroom', 'nearRestroom', 'Should sit near a restroom', 'Not needed for wheelchair users: it already counts for them.'],
+                ['entrance', 'nearEntrance', 'Should sit near the entrance'], ['stage', 'nearStage', 'Should sit near the stage'], ['quiet', 'quiet', 'Would like a quiet table', 'Away from the stage, the doors and the food.'],
+              ] as const).map(([field, key, label, hint]) => (
+                <div key={key} className="flex flex-wrap items-center justify-between gap-x-3">
+                  <Check label={label} hint={hint} checked={form[field]} onChange={(e) => set({ [field]: e.target.checked })} />
+                  {form[field] && matter(key, label)}
+                </div>
+              ))}
               <Check
-                label="Other / Custom Constraint"
-                hint="Add guest-specific seating requirements; flagged for organiser review if not automatically enforced."
+                label="Something else"
+                hint="A table they should sit at or stay away from, or a note for yourself."
                 checked={showCustomInput || form.customConstraints.length > 0}
                 onChange={(e) => setShowCustomInput(e.target.checked)}
               />
             </div>
             {(showCustomInput || form.customConstraints.length > 0) && (
               <div className="space-y-3 rounded-xl border border-[#DFD9C9] bg-[#FBF8F1] p-3.5">
+                <TableWish events={events.map((r) => r.event)} onAdd={(c) => set({ customConstraints: [...form.customConstraints, c] })} />
                 <div className="flex flex-wrap items-end gap-2">
                   <div className="min-w-48 flex-1">
                     <Input
-                      label="Custom constraint"
-                      placeholder="e.g. Away from loud speakers, corner seat"
+                      label="A note for yourself"
+                      hint="The planner cannot follow words. It shows you the note each time."
+                      placeholder="For example: brings a nurse"
                       maxLength={200}
                       value={customDraft}
                       onChange={(e) => setCustomDraft(e.target.value)}
@@ -382,17 +400,17 @@ export default function Guests() {
                           <>
                             <span className="min-w-0 flex-1">
                               <span className="font-medium text-[#10291F]">{cc.text}</span>
-                              <span className="ml-2 text-xs text-[#8A4B16]">(Needs review during seating)</span>
+                              {cc.action ? <span className="ml-2"><HowMuch about={cc.text} value={cc.importance ?? ''} onChange={(v) => set({ customConstraints: form.customConstraints.map((x) => (x.constraintId === cc.constraintId ? { ...x, importance: v ?? null } : x)) })} /></span> : <span className="ml-2 text-xs text-[#8A4B16]">(only a note)</span>}
                             </span>
                             <div className="flex items-center gap-1">
-                              <button
+                              {!cc.action && <button
                                 type="button"
                                 aria-label={`Edit constraint: ${cc.text}`}
                                 className="cursor-pointer rounded p-1 text-[#4D5A52] hover:bg-[#F2ECE0]"
                                 onClick={() => { setEditingConstraintId(cc.constraintId); setEditingConstraintText(cc.text); }}
                               >
                                 <Pencil className="h-3.5 w-3.5" />
-                              </button>
+                              </button>}
                               <button
                                 type="button"
                                 aria-label={`Remove constraint: ${cc.text}`}
@@ -410,8 +428,8 @@ export default function Guests() {
                 )}
               </div>
             )}
-            <Pick label="Would like to sit with" hint="For friends. Families already sit together." guests={data} me={form.guestId} chosen={form.together} not={form.apart} onChange={(together) => set({ together })} />
-            <Pick label="Must not share a table with" guests={data} me={form.guestId} chosen={form.apart} not={form.together} apart onChange={(apart) => set({ apart })} />
+            <Pick label="Would like to sit with" hint="For friends, or relatives who are not grouped above." guests={data} me={form.guestId} chosen={form.together} not={form.apart} onChange={(together) => set({ together })} matter={(id, name) => matter(`with:${id}`, `sitting with ${name}`)} />
+            <Pick label="Must not share a table with" guests={data} me={form.guestId} chosen={form.apart} not={form.together} apart onChange={(apart) => set({ apart })} matter={(id, name) => matter(`apart:${id}`, `staying away from ${name}`, 'Must')} />
             <div className="grid gap-4 sm:grid-cols-2">
               <Select label="Who are they to the couple?" value={form.category} onChange={(e) => set({ category: e.target.value })}>{[...new Set(['Family', ...wedding.customGroupLabels, form.category])].map((c) => <option key={c} value={c}>{c === 'Family' ? 'Not said yet' : c}</option>)}</Select>
               <Input label="Phone" type="tel" placeholder="+91 98765 43210" maxLength={30} value={form.phone} onChange={(e) => set({ phone: e.target.value })} hint="Include country code for WhatsApp invitations." />
@@ -458,6 +476,28 @@ export default function Guests() {
   );
 }
 
+/** Asks for one table, or to stay away from it. Tables belong to the room of one event, so they are looked up when needed. */
+function TableWish({ events, onAdd }: { events: { eventId: string; name: string }[]; onAdd: (c: CustomConstraint) => void }) {
+  const { data } = useLoad(() => Promise.all(events.map((e) => api.room(e.eventId).catch((): Room | null => null))), [events.map((e) => e.eventId).join()]);
+  const [action, setAction] = useState<'sit_at_table' | 'avoid_table'>('sit_at_table');
+  const [table, setTable] = useState('');
+  const rooms = events.map((e, i) => ({ ...e, tables: (data?.[i]?.objects ?? []).filter((o) => o.seats.length) })).filter((e) => e.tables.length);
+  if (!rooms.length) return null;
+  const [eventId, tableId] = table.split('|');
+  const room = rooms.find((r) => r.eventId === eventId);
+  const label = room?.tables.find((t) => t.objectId === tableId)?.label;
+  return (
+    <div className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_auto]">
+      <Select label="A table" value={action} onChange={(e) => setAction(e.target.value as typeof action)}><option value="sit_at_table">They should sit at</option><option value="avoid_table">They should not sit at</option></Select>
+      <Select label="Which one?" value={table} onChange={(e) => setTable(e.target.value)}>
+        <option value="">Choose</option>
+        {rooms.map((r) => <optgroup key={r.eventId} label={r.name}>{r.tables.map((t) => <option key={t.objectId} value={`${r.eventId}|${t.objectId}`}>{t.label}</option>)}</optgroup>)}
+      </Select>
+      <Button size="sm" variant="secondary" disabled={!label} onClick={() => { onAdd({ constraintId: `cc_${uid()}`, text: `${action === 'sit_at_table' ? 'Sit at' : 'Not at'} ${label}${events.length > 1 ? ` (${room!.name})` : ''}`, resolved: false, action, targetId: tableId, eventId }); setTable(''); }}><Plus className="h-4 w-4" aria-hidden />Add</Button>
+    </div>
+  );
+}
+
 function Highlight({ text, query }: { text: string; query: string }) {
   const q = query.trim();
   if (!q) return <>{text}</>;
@@ -479,7 +519,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
 }
 
 /** Chooses other guests by typing their names, with highlighted matches, family details, and removable tags. */
-function Pick({ label, hint, guests, me, chosen, not, apart = false, onChange }: { label: string; hint?: string; guests: Guest[]; me?: string; chosen: string[]; not: string[]; apart?: boolean; onChange: (ids: string[]) => void }) {
+function Pick({ label, hint, guests, me, chosen, not, apart = false, onChange, matter }: { label: string; hint?: string; guests: Guest[]; me?: string; chosen: string[]; not: string[]; apart?: boolean; onChange: (ids: string[]) => void; matter?: (id: string, name: string) => React.ReactNode }) {
   const [search, setSearch] = useState('');
   const [justAdded, setJustAdded] = useState<string | null>(null);
   const needle = search.trim().toLowerCase();
@@ -564,6 +604,7 @@ function Pick({ label, hint, guests, me, chosen, not, apart = false, onChange }:
                   {name}
                   {family && <span className="ml-1 text-xs font-normal opacity-75">({family})</span>}
                 </span>
+                {matter?.(id, name)}
                 <button
                   type="button"
                   aria-label={apart ? `Allow ${name} again` : `Remove ${name}`}

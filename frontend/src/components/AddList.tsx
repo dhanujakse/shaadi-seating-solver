@@ -34,6 +34,7 @@ export default function AddList({ open, wedding, events, onClose, onAdded }: { o
   const [others, setOthers] = useState<number[]>([]); // rows with a known name who are somebody else
   const [status, setStatus] = useState<Answer | null>(null); // when guests are asked, this is too important to guess
   const [skip, setSkip] = useState<string[]>([]); // events these guests are not invited to
+  const [keepFamilies, setKeepFamilies] = useState<'yes' | 'no' | null>(null); // the same family name does not say that people want to sit together
   const typed = useMemo(() => readList(text), [text]);
 
   const checked = file?.checked;
@@ -41,8 +42,11 @@ export default function AddList({ open, wedding, events, onClose, onAdded }: { o
   const guests: GuestInput[] = typing ? typed : !checked || checked.errorCount ? [] : checked.rows.map((r) => ({ name: r.name, familyGroupName: r.familyGroupName, ageCategory: r.ageCategory, allowDuplicate: others.includes(r.row) }));
   const fresh = typing ? typed.length : guests.length - known.length + others.length;
   const answer = isList ? 'confirmed' : status;
+  const familyNames = guests.map((g) => (g.familyGroupName ?? '').trim().toLowerCase()).filter(Boolean);
+  const hasFamilies = new Set(familyNames).size < familyNames.length;
+  const unsaid = !answer || (hasFamilies && !keepFamilies);
 
-  const close = () => { setText(''); setFile(null); setOthers([]); setSkip([]); setStatus(null); setTyping(false); onClose(); };
+  const close = () => { setText(''); setFile(null); setOthers([]); setSkip([]); setStatus(null); setKeepFamilies(null); setTyping(false); onClose(); };
   const choose = (chosen: File) => run('check', async () => {
     setOthers([]);
     setFile({ name: chosen.name });
@@ -55,7 +59,7 @@ export default function AddList({ open, wedding, events, onClose, onAdded }: { o
     }
   });
   const add = () => run('add', async () => {
-    const done = await api.importGuests(id, guests, answer!, Object.fromEntries(skip.map((s) => [s, 'declined' as Answer])) as Answers);
+    const done = await api.importGuests(id, guests, answer!, Object.fromEntries(skip.map((s) => [s, 'declined' as Answer])) as Answers, hasFamilies && keepFamilies === 'yes');
     say(`${count(done.added, 'guest')} added.${done.already ? ` ${count(done.already, 'person was', 'people were')} on your list already.` : ''}`);
     await onAdded(!typing);
     close();
@@ -115,8 +119,9 @@ export default function AddList({ open, wedding, events, onClose, onAdded }: { o
           <TextArea label="Type names, one per line" rows={8} value={text} onChange={(e) => setText(e.target.value)} placeholder={'Meera Iyer, Iyer family, Senior woman\nArjun Iyer, Iyer family, Man\nDiya Iyer, Iyer family, Girl'} hint="After each name you can add the family, then a word such as Man, Woman, Senior woman, Boy or Girl." />
         )}
 
-        {guests.length > 0 && (!isList || events.length > 1 || guests.length > 1000) && (
+        {guests.length > 0 && (!isList || hasFamilies || events.length > 1 || guests.length > 1000) && (
           <div className="space-y-4 border-t border-[#E4DEC9] pt-4">
+            {hasFamilies && <Choice label="Should people with the same family name sit together?" value={keepFamilies} options={[{ value: 'yes' as const, label: 'Yes, each family at one table' }, { value: 'no' as const, label: 'No, I will choose later' }]} onChange={setKeepFamilies} />}
             {!isList && <Choice label="Are these guests coming?" value={status} options={[{ value: 'confirmed' as Answer, label: 'Yes, they are coming' }, { value: 'expected' as Answer, label: 'Not sure, they will reply' }]} onChange={setStatus} />}
             {events.length > 1 && (
               <fieldset>
@@ -128,10 +133,10 @@ export default function AddList({ open, wedding, events, onClose, onAdded }: { o
           </div>
         )}
         <div className="flex flex-wrap items-center gap-3">
-          {(typing || guests.length > 0) && <Button size="lg" className="flex-1" disabled={!guests.length || guests.length > 1000 || !answer || skip.length === events.length && events.length > 0} busy={busy === 'add'} onClick={add}>{guests.length ? fresh ? `Add ${count(fresh, 'guest')}` : 'Bring the list up to date' : 'Add guests'}</Button>}
+          {(typing || guests.length > 0) && <Button size="lg" className="flex-1" disabled={!guests.length || guests.length > 1000 || unsaid || skip.length === events.length && events.length > 0} busy={busy === 'add'} onClick={add}>{guests.length ? fresh ? `Add ${count(fresh, 'guest')}` : 'Bring the list up to date' : 'Add guests'}</Button>}
           <Button variant="ghost" onClick={() => { setTyping(!typing); setFile(null); setText(''); }}>{typing ? 'Upload a file instead' : 'Type a few names instead'}</Button>
         </div>
-        {guests.length > 0 && !answer && <p className="text-base text-[#5C6860]">Please say whether they are coming.</p>}
+        {guests.length > 0 && unsaid && <p className="text-base text-[#5C6860]">{!answer ? 'Please say whether they are coming.' : 'Please say whether families sit together.'}</p>}
       </div>
     </Modal>
   );

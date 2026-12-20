@@ -50,7 +50,7 @@ class Room:
         self.in_seat = {s.seatId: gid for gid, (_, s) in self.seat.items()}
         self.hosts = host_families(guests)
         self.foes: Dict[str, List[str]] = defaultdict(list)
-        for a, b in separated_pairs(guests):
+        for a, b in separated_pairs(guests, event):
             self.foes[a].append(b)
             self.foes[b].append(a)
         self.own = own_rules(event, guests)

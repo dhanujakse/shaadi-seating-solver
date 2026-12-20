@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { api } from '../api';
 import { Button, Card, Choice, Loading, Notice, TextArea } from '../components/kit';
+import { Wishes } from '../components/Importance';
 import { niceDate, niceTime, useAction, useLoad } from '../lib';
-import type { VehicleMode } from '../types';
+import type { GuestWishes, VehicleMode } from '../types';
 
 /** A link made for one guest and one event, for people the organizer added by hand. */
 export default function PersonalReply() {
@@ -13,13 +14,23 @@ export default function PersonalReply() {
   const [coming, setComing] = useState<boolean | null>(null);
   const [travel, setTravel] = useState<VehicleMode>('none');
   const [notes, setNotes] = useState('');
+  const [wishes, setWishes] = useState<GuestWishes>({});
   const [sent, setSent] = useState(false);
+
+  // Somebody who opens the link again finds what they said before
+  useEffect(() => {
+    if (!data) return;
+    setWishes(data.wishes ?? {});
+    setNotes(data.answer.seatingNotes ?? '');
+    if (data.answer.vehicleMode && data.answer.vehicleMode !== 'other') setTravel(data.answer.vehicleMode);
+    if (data.answer.attendingStatus === 'confirmed' || data.answer.attendingStatus === 'declined') setComing(data.answer.attendingStatus === 'confirmed');
+  }, [data]);
 
   if (error) return <div className="mx-auto max-w-md px-4 py-20"><Notice tone="wait" title="Sorry">{error}</Notice></div>;
   if (!data) return <Loading text="Opening your invitation…" />;
   const { event, wedding, guestName } = data;
   const send = () => run('send', async () => {
-    await api.answerPersonal(token, { attendingStatus: coming ? 'confirmed' : 'declined', vehicleMode: travel, seatingNotes: notes.trim() || null });
+    await api.answerPersonal(token, { attendingStatus: coming ? 'confirmed' : 'declined', vehicleMode: travel, seatingNotes: notes.trim() || null, ...(coming && { wishes }) });
     setSent(true);
   });
 
@@ -45,6 +56,7 @@ export default function PersonalReply() {
               <Button size="lg" variant={coming === false ? 'primary' : 'secondary'} aria-pressed={coming === false} onClick={() => setComing(false)}>Sorry, no</Button>
             </div>
             {coming && <Choice label="How will you travel?" value={travel} options={[{ value: 'car', label: 'Car' }, { value: 'two_wheeler', label: 'Two-wheeler' }, { value: 'bus', label: 'Bus' }, { value: 'taxi', label: 'Taxi' }, { value: 'none', label: 'Other / not sure' }]} onChange={setTravel} />}
+            {coming && <Wishes value={wishes} onChange={setWishes} />}
             {coming && <TextArea label="Anything the family should know?" maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} />}
           </Card>
           {coming !== null && <Button type="submit" size="lg" className="w-full" busy={busy === 'send'}>Send my reply</Button>}

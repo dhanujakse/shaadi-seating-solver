@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Response
 
-from .. import ids, workflow
+from .. import ids, registry, workflow
 from ..access import current_user, event_or_404, found, my_wedding, our_wedding, stop
 from ..db import Conflict
 from ..models import (
@@ -170,7 +170,9 @@ def save_rules(event_id: str, body: EventRules, _: Wedding = Depends(my_wedding)
         or body.priorities != event.priorities
     )
     changed = {"rulesAt": now} if rules_changed else {}
-    return found(repo.update_event(event_id, **body.model_dump(), **changed, rulesCheckedAt=now), "event")
+    saved = found(repo.update_event(event_id, **body.model_dump(), **changed, rulesCheckedAt=now), "event")
+    registry.refresh(event.weddingId)
+    return saved
 
 
 @router.post("/events/{event_id}/reminder")

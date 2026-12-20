@@ -44,6 +44,7 @@ function EventBar({ row: { event, plan } }: { row: EventRow }) {
   const { busy, run } = useAction();
   const [step, setStep] = useState('');
   const [done, setDone] = useState<{ result: PlanResult; freed: number } | null>(null);
+  const [offer, setOffer] = useState<{ result: PlanResult; freed: number } | null>(null); // worked out, but not used yet
   if (!plan) return null;
   const id = event.eventId;
   const changes = plan.changes ?? [];
@@ -57,12 +58,25 @@ function EventBar({ row: { event, plan } }: { row: EventRow }) {
     setStep('Getting ready');
     try {
       if (short) await api.fixRoom(id);
-      setDone({ result: await api.makePlan(id, !everyone, undefined, setStep), freed });
+      const result = await api.makePlan(id, !everyone, undefined, setStep, true);
+      const works = result.status === 'OPTIMAL' || result.status === 'FEASIBLE';
+      setOffer(works ? { result, freed } : null);
+      setDone(works ? null : { result, freed });
       await reload();
     } finally {
       setStep('');
     }
   });
+  const use = () => run('use', async () => {
+    try {
+      await api.applyProposal(id, offer!.result.resultId);
+      setDone(offer);
+    } finally {
+      setOffer(null); // refused: something changed meanwhile, so the bar asks for a new one
+      await reload();
+    }
+  });
+  const leave = () => run('leave', async () => { await api.dismissProposal(id); setOffer(null); }, 'Your seats stay as they are.');
   const publish = async () => {
     if (await ask({ title: `Publish the changes for ${event.name}?`, text: 'The couple will see the new seats instead of the old ones.', yes: 'Publish' }))
       await run('publish', async () => { await api.publish(id); setDone(null); await reload(); }, 'Published. The couple can see the new seats.');
@@ -71,6 +85,20 @@ function EventBar({ row: { event, plan } }: { row: EventRow }) {
   const publishButton = unpublished && total === 0 && <Button size="sm" variant="gold" busy={busy === 'publish'} onClick={publish}>Publish the changes</Button>;
 
   if (step) return <Bar tone="busy" title={`${event.name}: ${step}`}><p>This usually takes a few seconds.</p></Bar>;
+
+  if (offer) return (
+    <Bar
+      tone="wait" title={`${event.name}: the new seats are ready. Use them?`}
+      actions={<>
+        <Button busy={busy === 'use'} disabled={busy !== null} onClick={use}>Use these seats</Button>
+        <Button size="sm" variant="secondary" busy={busy === 'leave'} disabled={busy !== null} onClick={leave}>Keep my seats</Button>
+        {see}
+      </>}
+    >
+      <Summary {...offer} />
+      <p className="pt-1">Nothing has changed yet.</p>
+    </Bar>
+  );
 
   if (total > 0 || (done && !planned)) return (
     <Bar
@@ -88,26 +116,33 @@ function EventBar({ row: { event, plan } }: { row: EventRow }) {
   );
 
   if (done && planned) {
-    const { newlySeated, movedGuests, stillOpen } = done.result;
+    const { stillOpen } = done.result;
     return (
       <Bar tone="good" title={`${event.name}: the seats are up to date`} onClose={() => setDone(null)} actions={<>{publishButton}{stillOpen.length > 0 && <Button size="sm" variant="secondary" onClick={() => rearrange(true)}>Let everyone move</Button>}{see}</>}>
-        <ul className="space-y-0.5">
-          {newlySeated.slice(0, 3).map((g) => <li key={g.guestId}>{g.name} now sits at {g.toTable}.</li>)}
-          {newlySeated.length > 3 && <li>{newlySeated.length - 3} more people got a seat.</li>}
-          {movedGuests.slice(0, 3).map((g) => <li key={g.guestId}>{g.name} moved from {g.fromTable} to {g.toTable}.</li>)}
-          {movedGuests.length > 3 && <li>{movedGuests.length - 3} more people moved.</li>}
-          {done.freed > 0 && <li>{count(done.freed, 'chair is', 'chairs are')} free again.</li>}
-          {movedGuests.length === 0 && <li>Nobody who already had a seat was moved.</li>}
-          {stillOpen.length > 0 && <li className="pt-1 font-semibold">Not possible without moving other people:</li>}
-          {stillOpen.slice(0, 3).map((s) => <li key={s}>{s}</li>)}
-          {unpublished && <li className="pt-1">The couple still sees the old plan.</li>}
-        </ul>
+        <Summary {...done} />
+        {unpublished && <p className="pt-1">The couple still sees the old plan.</p>}
       </Bar>
     );
   }
 
   if (unpublished) return <Bar tone="wait" title={`${event.name}: the couple still sees the old plan`} actions={<>{publishButton}{see}</>} />;
   return null;
+}
+
+function Summary({ result: { newlySeated, movedGuests, stillOpen, report }, freed }: { result: PlanResult; freed: number }) {
+  const why = new Map((report?.moves ?? []).map((m) => [m.guestId, m.reason]));
+  return (
+    <ul className="space-y-0.5">
+      {newlySeated.slice(0, 3).map((g) => <li key={g.guestId}>{g.name}: a seat at {g.toTable}.</li>)}
+      {newlySeated.length > 3 && <li>{newlySeated.length - 3} more people get a seat.</li>}
+      {movedGuests.slice(0, 3).map((g) => <li key={g.guestId}>{why.get(g.guestId) ?? `${g.name}: from ${g.fromTable} to ${g.toTable}.`}</li>)}
+      {movedGuests.length > 3 && <li>{movedGuests.length - 3} more people move.</li>}
+      {freed > 0 && <li>{count(freed, 'chair is', 'chairs are')} free again.</li>}
+      {movedGuests.length === 0 && <li>Nobody who already had a seat moves.</li>}
+      {stillOpen.length > 0 && <li className="pt-1 font-semibold">Not possible without moving other people:</li>}
+      {stillOpen.slice(0, 3).map((s) => <li key={s}>{s}</li>)}
+    </ul>
+  );
 }
 
 const LOOK = { wait: 'border-[#E3CE9E] bg-[#F8EFD9] text-[#674A12]', good: 'border-[#CBD8C6] bg-[#E9F0E6] text-[#193B2D]', busy: 'border-[#D3D8E8] bg-[#EEF0F6] text-[#3B4468]' };
