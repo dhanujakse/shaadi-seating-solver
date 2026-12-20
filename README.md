@@ -108,6 +108,22 @@ stateDiagram-v2
 
 ---
 
+## Algorithms, Performance & Security
+
+| Component | How It Works |
+|---|---|
+| **Constraint Optimization (Google OR-Tools CP-SAT)** | Searches for a provably optimal seating plan across tables, comfort zones, accessibility rules, and conflicts |
+| **Lexicographic Priority Steps** | Optimizes `High` wishes first, then `Medium`, then `Low` — many small preferences can never outweigh one higher-priority rule |
+| **Grouping Similar Guests** | Groups guests sharing family and constraint profiles before solving (eliminating the initial 160,000 boolean variables for 400 guests x 400 chairs that could not finish in 20s) |
+| **Greedy Warm-Start** | Builds a fast initial complete assignment, then feeds it into CP-SAT to refine toward optimality |
+| **Conflict Finder** | When constraints are impossible together, finds the fewest rules that must change and explains them in plain English |
+| **Shortest Path (Dijkstra)** | Computes each guest's walking distance from the hall entrance around tables for senior and accessibility placement |
+| **Independent Post-Solve Verification** | Separate validation re-checks every rule before seats are saved; passwords are hashed with **scrypt** and QR/invite tokens are **HMAC-SHA256** signed with no guest names inside the QR code |
+
+> **Solver Speed (laptop benchmark):** **122 guests** solve to proven optimum in **~1 second**, and **355 guests** in **~3–6 seconds** (AWS Lambda runtime varies by cold start).
+
+---
+
 ## How Everyone Uses VivahSthan
 
 | Role | Experience |
