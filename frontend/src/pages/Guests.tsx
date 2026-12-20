@@ -12,17 +12,57 @@ import { AGES, ANSWERS, GENDERS, count, niceDate, niceDays, niceTime, shareOrigi
 import { kindOf, uid } from '../room';
 import type { Age, Answer, CustomConstraint, Gender, Guest } from '../types';
 
-function formatWhatsAppNumber(raw: string): string | null {
-  const digits = raw.replace(/\D/g, '').replace(/^00/, '');
-  if (!digits) return null;
-  if (/^[6-9]\d{9}$/.test(digits)) return `91${digits}`;
-  if (/^0\d{10}$/.test(digits)) return `91${digits.slice(1)}`;
-  if (digits.length >= 10 && digits.length <= 15) return digits;
-  return null;
+const COUNTRY_CODES = [
+  { code: '+91', label: 'India (+91)' },
+  { code: '+1', label: 'US / Canada (+1)' },
+  { code: '+44', label: 'UK (+44)' },
+  { code: '+971', label: 'UAE (+971)' },
+  { code: '+65', label: 'Singapore (+65)' },
+  { code: '+61', label: 'Australia (+61)' },
+  { code: '+60', label: 'Malaysia (+60)' },
+  { code: '+94', label: 'Sri Lanka (+94)' },
+  { code: '+977', label: 'Nepal (+977)' },
+  { code: '+880', label: 'Bangladesh (+880)' },
+  { code: '+966', label: 'Saudi Arabia (+966)' },
+  { code: '+974', label: 'Qatar (+974)' },
+  { code: '+968', label: 'Oman (+968)' },
+  { code: '+965', label: 'Kuwait (+965)' },
+  { code: '+973', label: 'Bahrain (+973)' },
+  { code: '+49', label: 'Germany (+49)' },
+  { code: '+33', label: 'France (+33)' },
+] as const;
+
+function splitPhone(raw: string | null | undefined): { countryCode: string; localPhone: string } {
+  const cleaned = (raw ?? '').trim();
+  if (!cleaned) return { countryCode: '+91', localPhone: '' };
+  // Match longest dial code first so +971 beats +9 or +1
+  const byLen = [...COUNTRY_CODES].sort((a, b) => b.code.length - a.code.length);
+  for (const c of byLen) {
+    if (cleaned.startsWith(c.code)) {
+      return { countryCode: c.code, localPhone: cleaned.slice(c.code.length).trim() };
+    }
+  }
+  const intl = cleaned.match(/^(\+\d{1,4})\s*(.*)$/);
+  if (intl) return { countryCode: intl[1], localPhone: intl[2].trim() };
+  return { countryCode: '+91', localPhone: cleaned };
+}
+
+function formatWhatsAppNumber(countryCode: string, localPhone: string): string | null {
+  const localDigits = localPhone.replace(/\D/g, '').replace(/^0+/, '');
+  if (!localDigits) return null;
+  // Allow pasting a full number with country code into the local box
+  const rawTrimmed = localPhone.trim();
+  if (rawTrimmed.startsWith('+') || rawTrimmed.startsWith('00')) {
+    const full = rawTrimmed.replace(/\D/g, '').replace(/^00/, '');
+    return full.length >= 8 && full.length <= 15 ? full : null;
+  }
+  const codeDigits = countryCode.replace(/\D/g, '');
+  const combined = `${codeDigits}${localDigits}`;
+  return combined.length >= 8 && combined.length <= 15 ? combined : null;
 }
 
 type Form = {
-  guestId?: string; name: string; familyGroupName: string; category: string; ageCategory: Age; gender: Gender | null; closeFamily: boolean; phone: string; requiresAccessibleSeat: boolean;
+  guestId?: string; name: string; familyGroupName: string; category: string; ageCategory: Age; gender: Gender | null; closeFamily: boolean; countryCode: string; phone: string; requiresAccessibleSeat: boolean;
   warm: boolean; restroom: boolean; entrance: boolean; stage: boolean; apart: string[]; together: string[]; answers: Answers;
   preferFamilyGroup: boolean; familyMembers: string[]; customConstraints: CustomConstraint[];
 };
@@ -64,24 +104,28 @@ export default function Guests() {
   const seatChange = new Map((events.find((r) => r.event.eventId === eventId)?.plan?.changes ?? []).map((c) => [c.guestId, c.text]));
 
   const emptyForm = (): Form => ({
-    name: '', familyGroupName: '', category: 'Family', ageCategory: 'adult', gender: null, closeFamily: false, phone: '',
+    name: '', familyGroupName: '', category: 'Family', ageCategory: 'adult', gender: null, closeFamily: false, countryCode: '+91', phone: '',
     requiresAccessibleSeat: false, warm: false, restroom: false, entrance: false, stage: false, apart: [], together: [],
     answers: Object.fromEntries(events.map(({ event }) => [event.eventId, 'confirmed'])),
     preferFamilyGroup: false, familyMembers: [], customConstraints: [],
   });
   const byId = useMemo(() => new Map((data ?? []).map((g) => [g.guestId, g])), [data]);
-  const asForm = (g: Guest): Form => ({
-    guestId: g.guestId, name: g.name, familyGroupName: g.familyGroupName ?? '', category: g.category, ageCategory: g.ageCategory ?? 'adult', gender: g.gender, closeFamily: g.isCloseFamily, phone: g.phone ?? '',
-    requiresAccessibleSeat: g.requiresAccessibleSeat, warm: g.comfortPreferences.preferSheltered, restroom: !!g.comfortPreferences.preferNearRestroom,
-    entrance: !!g.comfortPreferences.preferNearEntrance || (g.comfortPreferences.preferShortWalk && g.ageCategory !== 'elderly'), stage: !!g.comfortPreferences.preferNearStage,
-    // The rule counts whichever of the two people it was written on, so show both
-    apart: (data ?? []).filter((o) => g.incompatibleGuestIds.includes(o.guestId) || o.incompatibleGuestIds.includes(g.guestId)).map((o) => o.guestId),
-    together: (data ?? []).filter((o) => g.preferredCompanionIds.includes(o.guestId) || o.preferredCompanionIds.includes(g.guestId)).map((o) => o.guestId),
-    answers: Object.fromEntries(events.map(({ event }) => [event.eventId, simpleAnswer(g.attendance[event.eventId]?.attendingStatus)])),
-    preferFamilyGroup: Boolean(g.familyGroupId),
-    familyMembers: g.familyGroupId ? (data ?? []).filter((o) => o.guestId !== g.guestId && o.familyGroupId === g.familyGroupId).map((o) => o.guestId) : [],
-    customConstraints: g.customConstraints ?? [],
-  });
+  const asForm = (g: Guest): Form => {
+    const parsedPhone = splitPhone(g.phone);
+    return {
+      guestId: g.guestId, name: g.name, familyGroupName: g.familyGroupName ?? '', category: g.category, ageCategory: g.ageCategory ?? 'adult', gender: g.gender, closeFamily: g.isCloseFamily,
+      countryCode: parsedPhone.countryCode, phone: parsedPhone.localPhone,
+      requiresAccessibleSeat: g.requiresAccessibleSeat, warm: g.comfortPreferences.preferSheltered, restroom: !!g.comfortPreferences.preferNearRestroom,
+      entrance: !!g.comfortPreferences.preferNearEntrance || (g.comfortPreferences.preferShortWalk && g.ageCategory !== 'elderly'), stage: !!g.comfortPreferences.preferNearStage,
+      // The rule counts whichever of the two people it was written on, so show both
+      apart: (data ?? []).filter((o) => g.incompatibleGuestIds.includes(o.guestId) || o.incompatibleGuestIds.includes(g.guestId)).map((o) => o.guestId),
+      together: (data ?? []).filter((o) => g.preferredCompanionIds.includes(o.guestId) || o.preferredCompanionIds.includes(g.guestId)).map((o) => o.guestId),
+      answers: Object.fromEntries(events.map(({ event }) => [event.eventId, simpleAnswer(g.attendance[event.eventId]?.attendingStatus)])),
+      preferFamilyGroup: Boolean(g.familyGroupId),
+      familyMembers: g.familyGroupId ? (data ?? []).filter((o) => o.guestId !== g.guestId && o.familyGroupId === g.familyGroupId).map((o) => o.guestId) : [],
+      customConstraints: g.customConstraints ?? [],
+    };
+  };
   const linked = byId.get(params.get('guest') ?? '');
   const form = draft ?? (linked ? asForm(linked) : null);
   const close = () => { setDraft(null); setSavedNotice(null); setShowCustomInput(false); setCustomDraft(''); setEditingConstraintId(null); if (params.has('guest')) setParams({}, { replace: true }); };
@@ -97,7 +141,7 @@ export default function Guests() {
   const add = () => setDraft(emptyForm());
   const refresh = () => Promise.all([reloadHere(), reload()]);
 
-  const save = async () => {
+  const save = async (openWhatsApp = false) => {
     if (!form) return;
     const old = form.guestId ? byId.get(form.guestId) : undefined;
     // Family grouping is strictly explicit: never infer familyGroupId from shared familyGroupName
@@ -109,13 +153,15 @@ export default function Guests() {
         nextGroupId = memberGroup ?? `fg_${uid()}`;
       }
     }
+    const combinedPhone = form.phone.trim() ? `${form.countryCode} ${form.phone.trim()}` : null;
     const body: GuestInput = {
-      name: form.name.trim(), familyGroupId: nextGroupId, familyGroupName: form.familyGroupName.trim() || null, category: form.category, ageCategory: form.ageCategory, gender: form.gender, isCloseFamily: form.closeFamily, phone: form.phone.trim() || null,
+      name: form.name.trim(), familyGroupId: nextGroupId, familyGroupName: form.familyGroupName.trim() || null, category: form.category, ageCategory: form.ageCategory, gender: form.gender, isCloseFamily: form.closeFamily, phone: combinedPhone,
       requiresAccessibleSeat: form.requiresAccessibleSeat, incompatibleGuestIds: form.apart, preferredCompanionIds: form.together, customConstraints: form.customConstraints,
       comfortPreferences: { preferNearIndoor: false, ...old?.comfortPreferences, preferSheltered: form.warm, preferShortWalk: form.ageCategory === 'elderly' && !!old?.comfortPreferences.preferShortWalk, preferNearRestroom: form.restroom, preferNearEntrance: form.entrance, preferNearStage: form.stage },
     };
     let allowDuplicate = false;
     let created: Guest | null = null;
+    let updated: Guest | null = null;
     if (!old) {
       const res = await api.createGuest(wedding.weddingId, { ...body, answers: form.answers }).then((g) => ({ g, err: null as unknown }), (err: unknown) => ({ g: null, err }));
       if (res.err instanceof ApiError && res.err.code === 'DUPLICATE') {
@@ -138,7 +184,7 @@ export default function Guests() {
           }
         }
       } else {
-        await api.updateGuest(old.guestId, body);
+        updated = await api.updateGuest(old.guestId, body);
         // Sync explicit family group membership cleanly when organiser changed selection
         if (nextGroupId) {
           for (const mid of form.familyMembers) {
@@ -164,13 +210,25 @@ export default function Guests() {
         for (const [event, status] of Object.entries(form.answers)) if (status !== simpleAnswer(old.attendance[event]?.attendingStatus)) await api.setAnswers(event, [old.guestId], status);
       }
       await refresh();
-    }, old ? 'Guest saved.' : `${form.name.trim()} was added.`);
+    }, old ? 'Saved.' : `${form.name.trim()} was added.`);
     if (ok) {
-      if (!old && created) {
-        setDraft(asForm(created));
-        setSavedNotice(`${created.name} is saved. You can now send their WhatsApp invitation below.`);
-      } else {
-        close();
+      const latest = created ?? updated;
+      if (latest) {
+        const nextParsed = splitPhone(latest.phone ?? combinedPhone);
+        setDraft({
+          ...form,
+          guestId: latest.guestId,
+          countryCode: nextParsed.countryCode,
+          phone: nextParsed.localPhone,
+        });
+      }
+      setSavedNotice(
+        combinedPhone
+          ? `${form.name.trim()} saved. Send the invitation via WhatsApp below.`
+          : `${form.name.trim()} saved.`,
+      );
+      if (openWhatsApp && liveWaUrl) {
+        window.open(liveWaUrl, '_blank', 'noopener,noreferrer');
       }
     }
   };
@@ -186,9 +244,12 @@ export default function Guests() {
   });
 
   const savedGuestObj = form?.guestId ? byId.get(form.guestId) : undefined;
-  const effectivePhone = (form?.guestId ? (savedGuestObj?.phone ?? form.phone) : form?.phone) ?? '';
-  const phoneUnsaved = Boolean(form?.guestId && form.phone.trim() !== (savedGuestObj?.phone ?? ''));
-  const waNumber = formatWhatsAppNumber(effectivePhone);
+  const savedSplit = splitPhone(savedGuestObj?.phone);
+  const currentCombinedPhone = form?.phone.trim() ? `${form.countryCode} ${form.phone.trim()}` : '';
+  const savedCombinedPhone = savedSplit.localPhone ? `${savedSplit.countryCode} ${savedSplit.localPhone}` : '';
+  const phoneUnsaved = Boolean(form?.guestId && currentCombinedPhone !== savedCombinedPhone);
+  const savedWaNumber = form?.guestId ? formatWhatsAppNumber(savedSplit.countryCode, savedSplit.localPhone) : null;
+  const liveWaNumber = form ? formatWhatsAppNumber(form.countryCode, form.phone) : null;
   const invitedEvents = events
     .filter(({ event }) => !form || form.answers[event.eventId] !== 'declined')
     .map(({ event }) => {
@@ -208,7 +269,8 @@ export default function Guests() {
   const waMessage = form
     ? `Hello ${form.name.trim() || 'there'},\n\nYou are warmly invited to celebrate with us at ${waEventLabel}.\n\nWe look forward to having you with us!${waDetails ? `\n\n${waDetails}` : ''}`
     : '';
-  const waUrl = waNumber ? `https://wa.me/${waNumber}?text=${encodeURIComponent(waMessage)}` : null;
+  const waUrl = savedWaNumber ? `https://wa.me/${savedWaNumber}?text=${encodeURIComponent(waMessage)}` : null;
+  const liveWaUrl = liveWaNumber ? `https://wa.me/${liveWaNumber}?text=${encodeURIComponent(waMessage)}` : null;
 
   return (
     <>
@@ -269,7 +331,6 @@ export default function Guests() {
       <Modal open={form !== null} onClose={close} title={form?.guestId ? 'Change guest' : 'Add a guest'}>
         {form && (
           <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-            {savedNotice && <Notice tone="good">{savedNotice}</Notice>}
             <Input label="Name" required maxLength={120} value={form.name} onChange={(e) => set({ name: e.target.value })} />
             <Input label="Family label (optional)" list="families" maxLength={120} placeholder="For example: Sharma family" value={form.familyGroupName} onChange={(e) => set({ familyGroupName: e.target.value })} hint="Label only. Guests sharing a family name are never automatically seated together unless grouped below." />
             <datalist id="families">{[...new Set(data.map((g) => g.familyGroupName).filter(Boolean))].map((f) => <option key={f} value={f!} />)}</datalist>
@@ -414,22 +475,67 @@ export default function Guests() {
             <Pick label="Must not share a table with" guests={data} me={form.guestId} chosen={form.apart} not={form.together} apart onChange={(apart) => set({ apart })} />
             <div className="grid gap-4 sm:grid-cols-2">
               <Select label="Who are they to the couple?" value={form.category} onChange={(e) => set({ category: e.target.value })}>{[...new Set(['Family', ...wedding.customGroupLabels, form.category])].map((c) => <option key={c} value={c}>{c === 'Family' ? 'Not said yet' : c}</option>)}</Select>
-              <Input label="Phone" type="tel" placeholder="+91 98765 43210" maxLength={30} value={form.phone} onChange={(e) => set({ phone: e.target.value })} hint="Include country code for WhatsApp invitations." />
+              <div>
+                <label htmlFor="guest-phone" className="mb-1.5 block text-sm font-semibold text-[#36463D]">Phone</label>
+                <div className="flex gap-2">
+                  <select
+                    aria-label="Country code"
+                    value={form.countryCode}
+                    onChange={(e) => set({ countryCode: e.target.value })}
+                    className="min-h-11 max-w-36 shrink-0 rounded-xl border border-[#CFC7B2] bg-white px-2.5 text-sm font-medium text-[#10291F] focus:border-[#193B2D] focus:outline-none focus:ring-2 focus:ring-[#CBD8C6]"
+                  >
+                    {COUNTRY_CODES.map((c) => (
+                      <option key={c.code} value={c.code}>{c.label}</option>
+                    ))}
+                    {!COUNTRY_CODES.some((c) => c.code === form.countryCode) && (
+                      <option value={form.countryCode}>{form.countryCode}</option>
+                    )}
+                  </select>
+                  <input
+                    id="guest-phone"
+                    type="tel"
+                    placeholder="98765 43210"
+                    maxLength={20}
+                    value={form.phone}
+                    onChange={(e) => set({ phone: e.target.value })}
+                    className="min-w-0 flex-1 min-h-11 rounded-xl border border-[#CFC7B2] bg-white px-3.5 py-2.5 text-base text-[#10291F] placeholder:text-[#8A8982] focus:border-[#193B2D] focus:outline-none focus:ring-2 focus:ring-[#CBD8C6]"
+                  />
+                </div>
+                <p className="mt-1 text-sm text-[#5C6860]">Choose country code and number for WhatsApp invitations.</p>
+              </div>
             </div>
-            <Button type="submit" size="lg" className="w-full" busy={busy === 'save'}>{form.guestId ? 'Save' : 'Add guest'}</Button>
-            {form.guestId && (
-              <div className="space-y-3 border-t border-[#EFE9DB] pt-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  {waUrl && !phoneUnsaved ? (
-                    <a
-                      href={waUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#1C7C45] px-4 py-2 text-sm font-semibold text-white hover:bg-[#166539]"
+
+            {savedNotice && (
+              <div role="status" className="flex items-center gap-2 rounded-xl border border-[#CBD8C6] bg-[#E9F0E6] px-3.5 py-2.5 text-sm font-medium text-[#193B2D]">
+                <Tick className="h-4 w-4 shrink-0" aria-hidden />
+                <span>{savedNotice}</span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Button type="submit" size="lg" className="flex-1" busy={busy === 'save'}>
+                {form.guestId ? 'Save' : 'Add guest'}
+              </Button>
+              {savedNotice && (
+                <Button size="lg" variant="secondary" onClick={close}>
+                  Done
+                </Button>
+              )}
+            </div>
+
+            <div className="space-y-3 border-t border-[#EFE9DB] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {!form.guestId ? (
+                  liveWaUrl && form.name.trim() ? (
+                    <Button
+                      size="sm"
+                      disabled={busy === 'save'}
+                      className="bg-[#1C7C45] text-white hover:bg-[#166539]"
+                      onClick={() => void save(true)}
                     >
                       <MessageCircle className="h-4 w-4" aria-hidden />
-                      Send Invitation via WhatsApp
-                    </a>
+                      Save &amp; Send Invitation via WhatsApp
+                    </Button>
                   ) : (
                     <div className="flex-1 text-sm text-[#5C6860]">
                       <Button size="sm" variant="secondary" disabled>
@@ -437,19 +543,38 @@ export default function Guests() {
                         Send Invitation via WhatsApp
                       </Button>
                       <span className="mt-1 block text-xs">
-                        {phoneUnsaved
-                          ? 'Save changes above to use the updated phone number for WhatsApp.'
-                          : 'Add a phone number with country code above and save to enable WhatsApp invitation.'}
+                        Enter the guest name and phone number above to invite via WhatsApp right away.
                       </span>
                     </div>
-                  )}
-                  <div className="flex items-center gap-2">
-                    {savedNotice && <Button size="sm" variant="secondary" onClick={close}>Done</Button>}
-                    <Button size="sm" variant="danger" busy={busy === 'remove'} onClick={remove}>Remove guest</Button>
+                  )
+                ) : waUrl && !phoneUnsaved ? (
+                  <a
+                    href={waUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#1C7C45] px-4 py-2 text-sm font-semibold text-white hover:bg-[#166539]"
+                  >
+                    <MessageCircle className="h-4 w-4" aria-hidden />
+                    Send Invitation via WhatsApp
+                  </a>
+                ) : (
+                  <div className="flex-1 text-sm text-[#5C6860]">
+                    <Button size="sm" variant="secondary" disabled>
+                      <MessageCircle className="h-4 w-4" aria-hidden />
+                      Send Invitation via WhatsApp
+                    </Button>
+                    <span className="mt-1 block text-xs">
+                      {phoneUnsaved
+                        ? 'Click Save above to update the number and enable WhatsApp invitation.'
+                        : 'Enter a phone number above and save to enable WhatsApp invitation.'}
+                    </span>
                   </div>
-                </div>
+                )}
+                {form.guestId && (
+                  <Button size="sm" variant="danger" busy={busy === 'remove'} onClick={remove}>Remove guest</Button>
+                )}
               </div>
-            )}
+            </div>
           </form>
         )}
       </Modal>
